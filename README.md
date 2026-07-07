@@ -24,6 +24,11 @@ Set your secure API key and platform keys:
 ```bash
 export WEDGE_API_KEY="your-super-secure-webhook-key"
 export SOLANA_PRIVATE_KEY="your-solana-wallet-private-key"
+
+# Optional Discord/Telegram notifications (leave empty to disable)
+export DISCORD_WEBHOOK_URL="https://discord.com/api/webhooks/..."
+export TELEGRAM_BOT_TOKEN="your-telegram-bot-token"
+export TELEGRAM_CHAT_ID="your-chat-id"
 ```
 
 ### 3. Run the Webhook Server
