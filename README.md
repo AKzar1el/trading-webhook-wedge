@@ -1,5 +1,9 @@
 # Trading Webhook Wedge 🔗
 
+[![Release](https://img.shields.io/github/v/release/AKzar1el/trading-webhook-wedge)](https://github.com/AKzar1el/trading-webhook-wedge/releases)
+[![License](https://img.shields.io/github/license/AKzar1el/trading-webhook-wedge)](https://github.com/AKzar1el/trading-webhook-wedge/blob/main/LICENSE)
+[![Stars](https://img.shields.io/github/stars/AKzar1el/trading-webhook-wedge?style=social)](https://github.com/AKzar1el/trading-webhook-wedge/stargazers)
+
 A secure, lightweight webhook-to-execution bridge ("wedge") designed to link external charting platforms (like TradingView alerts or custom scripts) directly to execution engines:
 *   **MetaTrader 5 (MT5)** (via official Python API)
 *   **Solana DEX** (via Jupiter Aggregator API)
@@ -64,3 +68,7 @@ In your TradingView Alert settings, configure the alert:
 
 ## Disclaimer
 This software is for educational purposes only. Automated trading involves significant risk. Always test configurations on demo/paper accounts before exposing live capital.
+
+---
+
+*If you find this project helpful, please consider leaving a ⭐ to support open-source algorithmic trading!*
