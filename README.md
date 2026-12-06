@@ -75,6 +75,8 @@ Validation errors identify known fields but do not echo submitted values or unkn
 
 Discord and Telegram notifications are best-effort: a delivery failure is logged without changing the execution outcome or retrying the order. Discord mentions are disabled, and Telegram alerts use plain text so symbols do not interfere with message parsing.
 
+MT5 terminal shutdown failures are logged separately and do not replace a confirmed order result or the original execution error. Inspect local diagnostics if shutdown fails; do not assume an order was rejected solely because cleanup failed.
+
 ## Development tests
 
 Run the offline regression suite (no real orders, wallet keys, or network notifications):

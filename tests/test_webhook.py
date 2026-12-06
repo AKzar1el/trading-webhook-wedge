@@ -168,6 +168,26 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(response.json(), {"detail": "MT5 execution failed."})
         self.notification.assert_awaited_once()
 
+    def test_terminal_cleanup_failure_preserves_confirmed_order(self):
+        terminal = Mock()
+        terminal.initialize.return_value = True
+        terminal.symbol_info_tick.return_value = SimpleNamespace(ask=1.1, bid=1.0)
+        terminal.TRADE_RETCODE_DONE = 10009
+        terminal.order_send.return_value = SimpleNamespace(
+            retcode=10009, order=123, volume=0.1, price=1.1, comment="done"
+        )
+        terminal.shutdown.side_effect = RuntimeError("private terminal diagnostic")
+        with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
+            with self.assertLogs(level="WARNING") as logs:
+                response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["status"], "success")
+        self.assertEqual(response.json()["details"]["ticket"], 123)
+        self.assertNotIn("private terminal diagnostic", "\n".join(logs.output))
+        terminal.order_send.assert_called_once()
+        terminal.shutdown.assert_called_once()
+        self.assertEqual(self.notification.await_args.args[0], "Trade Executed Successfully")
+
 
 class NotificationTests(unittest.IsolatedAsyncioTestCase):
     async def test_notifications_disable_mentions_and_use_plain_telegram_text(self):
@@ -225,6 +245,19 @@ class MT5ExecutorTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 mt5_executor.execute_mt5_order("EURUSD", "buy", 0.1)
         terminal.shutdown.assert_called_once()
+
+    def test_terminal_cleanup_failure_preserves_primary_error(self):
+        terminal = Mock()
+        terminal.initialize.return_value = True
+        terminal.symbol_info_tick.return_value = None
+        terminal.shutdown.side_effect = RuntimeError("private terminal diagnostic")
+        with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
+            with self.assertLogs(level="WARNING") as logs:
+                with self.assertRaisesRegex(RuntimeError, "MT5 symbol tick unavailable"):
+                    mt5_executor.execute_mt5_order("EURUSD", "buy", 0.1)
+        self.assertNotIn("private terminal diagnostic", "\n".join(logs.output))
+        terminal.shutdown.assert_called_once()
+        terminal.order_send.assert_not_called()
 
 
 class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):

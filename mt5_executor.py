@@ -1,11 +1,13 @@
 import sys
 import os
 import math
+import logging
 from threading import Lock
 
 # Safe import of MetaTrader5 since it is Windows-only
 MT5_AVAILABLE = False
 MT5_LOCK = Lock()
+logger = logging.getLogger(__name__)
 try:
     if sys.platform == "win32":
         import MetaTrader5 as mt5
@@ -63,7 +65,11 @@ def _execute_live_order(symbol, action, volume, magic):
         if result is None:
             raise RuntimeError("MT5 order result unavailable.")
     finally:
-        mt5.shutdown()
+        # A cleanup failure must not mask an order result or the primary error.
+        try:
+            mt5.shutdown()
+        except Exception as exc:
+            logger.warning("MT5 terminal shutdown failed (%s)", type(exc).__name__)
 
     if result.retcode != mt5.TRADE_RETCODE_DONE:
         raise Exception(f"order_send failed: {result.comment} (code: {result.retcode})")
