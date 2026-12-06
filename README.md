@@ -83,6 +83,8 @@ MT5 validates the selected tick price (ask for a buy, bid for a sell) before sub
 
 If MT5's order submission call raises an exception, returns no result, returns malformed or incomplete execution details, or returns a code that does not confirm a fill or a recognized rejection, the webhook acknowledges the request with HTTP 200 and `status: execution_unknown`. This includes placed or locked requests, processing errors, timeouts, connection failures, unexpected order states, and unrecognized return codes. This conservative policy is neither a success nor a confirmed rejection: reconcile the order in the terminal or with the broker before any retry. Recognized rejection codes (such as invalid volume, closed market, or insufficient funds) still return HTTP 500. The bridge does not automatically retry or provide durable deduplication.
 
+MT5 fill responses must be consistent with the requested volume: a full fill must match it exactly, a partial fill must be smaller, and the reported execution price must be positive. Inconsistent results return `execution_unknown` (HTTP 200), not a success or a retryable failure. Even small discrepancies require reconciliation rather than an assumed fill.
+
 ## Development tests
 
 Run the offline regression suite (no real orders, wallet keys, or network notifications):

@@ -376,8 +376,14 @@ class WebhookTests(unittest.TestCase):
             {**confirmed, "volume": float("nan")},
             {**confirmed, "volume": 0},
             {**confirmed, "price": float("inf")},
+            {**confirmed, "price": 0},
+            {**confirmed, "price": -1.0},
             {**confirmed, "comment": None},
             {**confirmed, "retcode": 10010, "volume": None},
+            {**confirmed, "volume": 0.04},
+            {**confirmed, "volume": 0.2},
+            {**confirmed, "retcode": 10010, "volume": 0.1},
+            {**confirmed, "retcode": 10010, "volume": 0.2},
         )
         for fields in malformed:
             with self.subTest(fields=fields):

@@ -110,10 +110,14 @@ def _execute_live_order(symbol, action, volume, magic):
     if (
         type(ticket) is not int or ticket < 0
         or type(filled_volume) not in (int, float) or not math.isfinite(filled_volume) or filled_volume <= 0
-        or type(price) not in (int, float) or not math.isfinite(price)
+        or type(price) not in (int, float) or not math.isfinite(price) or price <= 0
         or not isinstance(comment, str)
     ):
         raise MT5ExecutionUnknown("MT5 returned incomplete execution details after submission.")
+
+    # A fill code must agree with the reported volume; never guess at an inconsistent fill.
+    if (partial and filled_volume >= volume) or (not partial and filled_volume != volume):
+        raise MT5ExecutionUnknown("MT5 returned inconsistent fill details after submission.")
 
     details = {
         "ticket": ticket,
