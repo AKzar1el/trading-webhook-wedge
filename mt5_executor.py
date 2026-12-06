@@ -2,6 +2,7 @@ import sys
 import os
 import math
 import logging
+import json
 from threading import Lock
 
 # Safe import of MetaTrader5 since it is Windows-only
@@ -30,6 +31,15 @@ except ImportError:
 
 class MT5ExecutionUnknown(RuntimeError):
     """Submission was attempted, but no order outcome could be confirmed."""
+
+
+def _positive_finite_number(value):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value) and value > 0
+    except OverflowError:
+        return False
 
 
 def execute_mt5_order(symbol: str, action: str, volume: float, magic: int = 123456):
@@ -66,7 +76,7 @@ def _execute_live_order(symbol, action, volume, magic):
         if tick is None:
             raise RuntimeError("MT5 symbol tick unavailable.")
         price = getattr(tick, "ask" if action == "buy" else "bid", None)
-        if type(price) not in (int, float) or not math.isfinite(price) or price <= 0:
+        if not _positive_finite_number(price):
             raise RuntimeError("MT5 symbol tick price invalid.")
         request = {
             "action": mt5.TRADE_ACTION_DEAL,
@@ -109,8 +119,8 @@ def _execute_live_order(symbol, action, volume, magic):
     comment = getattr(result, "comment", None)
     if (
         type(ticket) is not int or ticket < 0
-        or type(filled_volume) not in (int, float) or not math.isfinite(filled_volume) or filled_volume <= 0
-        or type(price) not in (int, float) or not math.isfinite(price) or price <= 0
+        or not _positive_finite_number(filled_volume)
+        or not _positive_finite_number(price)
         or not isinstance(comment, str)
     ):
         raise MT5ExecutionUnknown("MT5 returned incomplete execution details after submission.")
@@ -129,4 +139,10 @@ def _execute_live_order(symbol, action, volume, magic):
     if partial:
         # A partial fill is an execution, not a rejection eligible for retry.
         details.update(partial=True, requested_volume=volume)
+    # Validate the same UTF-8 JSON boundary used by the HTTP response before
+    # returning a confirmed fill; rendering errors must not invite retries.
+    try:
+        json.dumps(details, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise MT5ExecutionUnknown("MT5 returned unrenderable execution details after submission.") from exc
     return details

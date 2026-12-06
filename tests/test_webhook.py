@@ -374,11 +374,14 @@ class WebhookTests(unittest.TestCase):
             {**confirmed, "retcode": "10009"},
             {**confirmed, "order": None},
             {**confirmed, "volume": float("nan")},
+            {**confirmed, "volume": 10**400},
             {**confirmed, "volume": 0},
             {**confirmed, "price": float("inf")},
+            {**confirmed, "price": 10**400},
             {**confirmed, "price": 0},
             {**confirmed, "price": -1.0},
             {**confirmed, "comment": None},
+            {**confirmed, "comment": "\ud800"},
             {**confirmed, "retcode": 10010, "volume": None},
             {**confirmed, "volume": 0.04},
             {**confirmed, "volume": 0.2},
@@ -489,7 +492,7 @@ class MT5ExecutorTests(unittest.TestCase):
         terminal.order_send.assert_not_called()
 
     def test_invalid_side_specific_tick_price_never_submits_order(self):
-        invalid_prices = (None, float("nan"), float("inf"), -float("inf"), 0, -1.0, True, "1.1")
+        invalid_prices = (None, float("nan"), float("inf"), -float("inf"), 0, -1.0, True, "1.1", 10**400)
         for action, field in (("buy", "ask"), ("sell", "bid")):
             for price in invalid_prices + ("missing",):
                 with self.subTest(action=action, price=price):
