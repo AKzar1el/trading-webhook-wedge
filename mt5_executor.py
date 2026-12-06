@@ -8,6 +8,18 @@ from threading import Lock
 MT5_AVAILABLE = False
 MT5_LOCK = Lock()
 logger = logging.getLogger(__name__)
+
+# Only documented rejection codes qualify as confirmed failures after submission.
+# Other codes (including new/unknown broker codes) require reconciliation.
+# https://www.mql5.com/en/docs/constants/errorswarnings/enum_trade_return_codes
+CONFIRMED_REJECTION_RETCODES = frozenset({
+    10004, 10006, 10007,  # Requote, rejected, canceled by trader
+    10013, 10014, 10015, 10016, 10017, 10018, 10019, 10020, 10021, 10022,
+    10024, 10026, 10027, 10029, 10030,
+    10032, 10033, 10034, 10035, 10038, 10040,
+    10042, 10043, 10044, 10045, 10046,
+})
+
 try:
     if sys.platform == "win32":
         import MetaTrader5 as mt5
@@ -84,12 +96,11 @@ def _execute_live_order(symbol, action, volume, magic):
     retcode = getattr(result, "retcode", None)
     if type(retcode) is not int:
         raise MT5ExecutionUnknown("MT5 returned an invalid order outcome after submission.")
-    # A placed order or locked request is not a confirmed rejection or fill.
-    if retcode in (mt5.TRADE_RETCODE_PLACED, mt5.TRADE_RETCODE_LOCKED):
-        raise MT5ExecutionUnknown("MT5 order outcome is not final; reconciliation required.")
     partial = retcode == mt5.TRADE_RETCODE_DONE_PARTIAL
     if retcode != mt5.TRADE_RETCODE_DONE and not partial:
-        raise Exception(f"order_send failed (code: {retcode})")
+        if retcode in CONFIRMED_REJECTION_RETCODES:
+            raise RuntimeError(f"order_send failed (code: {retcode})")
+        raise MT5ExecutionUnknown("MT5 order outcome is not confirmed; reconciliation required.")
 
     # Incomplete or non-serializable execution data must not trigger a retry.
     ticket = getattr(result, "order", None)

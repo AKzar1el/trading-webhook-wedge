@@ -214,19 +214,21 @@ class WebhookTests(unittest.TestCase):
         terminal.shutdown.assert_called_once()
 
     def test_rejected_mt5_order_still_fails_without_retry(self):
-        terminal = Mock()
-        terminal.initialize.return_value = True
-        terminal.symbol_info_tick.return_value = SimpleNamespace(ask=1.1, bid=1.0)
-        terminal.TRADE_RETCODE_DONE = 10009
-        terminal.TRADE_RETCODE_DONE_PARTIAL = 10010
-        terminal.order_send.return_value = SimpleNamespace(retcode=10006, comment="broker rejected")
-        with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
-            response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
-        self.assertEqual(response.status_code, 500)
-        self.assertEqual(response.json(), {"detail": "MT5 execution failed."})
-        self.assertNotIn("broker rejected", response.text)
-        terminal.order_send.assert_called_once()
-        terminal.shutdown.assert_called_once()
+        for retcode in (10004, 10006, 10014, 10018, 10019, 10030, 10034, 10046):
+            with self.subTest(retcode=retcode):
+                terminal = Mock()
+                terminal.initialize.return_value = True
+                terminal.symbol_info_tick.return_value = SimpleNamespace(ask=1.1, bid=1.0)
+                terminal.TRADE_RETCODE_DONE = 10009
+                terminal.TRADE_RETCODE_DONE_PARTIAL = 10010
+                terminal.order_send.return_value = SimpleNamespace(retcode=retcode, comment="broker rejected")
+                with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
+                    response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
+                self.assertEqual(response.status_code, 500)
+                self.assertEqual(response.json(), {"detail": "MT5 execution failed."})
+                self.assertNotIn("broker rejected", response.text)
+                terminal.order_send.assert_called_once()
+                terminal.shutdown.assert_called_once()
 
     def test_missing_or_interrupted_order_result_requires_reconciliation(self):
         for error in (None, RuntimeError("private broker diagnostic")):
@@ -251,16 +253,16 @@ class WebhookTests(unittest.TestCase):
                 terminal.order_send.assert_called_once()
                 terminal.shutdown.assert_called_once()
 
-    def test_nonfinal_mt5_return_codes_require_reconciliation(self):
-        for retcode in (10008, 10028):
+    def test_uncertain_mt5_return_codes_require_reconciliation(self):
+        # Processing errors, transport failures, unexpected states and unknown codes
+        # must not be interpreted as definitive rejections after submission.
+        for retcode in (10008, 10011, 10012, 10023, 10025, 10028, 10031, 10036, 10039, 10041, 0, 99999):
             with self.subTest(retcode=retcode):
                 terminal = Mock()
                 terminal.initialize.return_value = True
                 terminal.symbol_info_tick.return_value = SimpleNamespace(ask=1.1, bid=1.0)
                 terminal.TRADE_RETCODE_DONE = 10009
                 terminal.TRADE_RETCODE_DONE_PARTIAL = 10010
-                terminal.TRADE_RETCODE_PLACED = 10008
-                terminal.TRADE_RETCODE_LOCKED = 10028
                 terminal.order_send.return_value = SimpleNamespace(retcode=retcode, comment="pending")
                 self.notification.reset_mock()
                 with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
