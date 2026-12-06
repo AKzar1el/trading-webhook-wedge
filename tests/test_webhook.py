@@ -117,7 +117,8 @@ class WebhookTests(unittest.TestCase):
             {"engine": "unknown"}, {"action": "hold"}, {"action": "BUY"},
             {"volume": 0}, {"volume": -1}, {"volume": True}, {"volume": "1"},
             {"symbol": " "}, {"slippage": -1}, {"slippage": 101},
-            {"magic_number": -1}, {"magic_number": None}, {"unexpected": True},
+            {"magic_number": -1}, {"magic_number": None}, {"magic_number": True},
+            {"magic_number": 1.0}, {"magic_number": 2**63}, {"unexpected": True},
         ]
         with patch.object(webhook, "execute_mt5_order") as executor:
             for changes in invalid:
@@ -493,6 +494,31 @@ class MT5ExecutorTests(unittest.TestCase):
     def test_invalid_action_is_not_converted_to_sell(self):
         with self.assertRaises(ValueError):
             mt5_executor.execute_mt5_order("EURUSD", "hold", 0.1)
+
+    def test_invalid_numeric_inputs_never_initialize_terminal_or_simulate(self):
+        invalid_volumes = (True, False, None, "0.1", 0, -1, float("nan"), float("inf"), 10**400)
+        invalid_magic = (True, False, None, "1", 1.0, -1, 2**63)
+        terminal = Mock()
+        with patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
+            for enabled in ("0", "1"):
+                with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": enabled}):
+                    for volume in invalid_volumes:
+                        with self.subTest(enabled=enabled, volume=volume):
+                            with self.assertRaisesRegex(ValueError, "Invalid MT5 action or volume"):
+                                mt5_executor.execute_mt5_order("EURUSD", "buy", volume)
+                    for magic in invalid_magic:
+                        with self.subTest(enabled=enabled, magic=magic):
+                            with self.assertRaisesRegex(ValueError, "Invalid MT5 magic number"):
+                                mt5_executor.execute_mt5_order("EURUSD", "buy", 0.1, magic)
+            terminal.initialize.assert_not_called()
+            terminal.order_send.assert_not_called()
+
+    def test_valid_numeric_boundaries_are_forwarded_unchanged(self):
+        with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "_execute_live_order") as live:
+            for volume, magic in ((1, 0), (0.1, 2**63 - 1)):
+                with self.subTest(volume=volume, magic=magic):
+                    mt5_executor.execute_mt5_order("EURUSD", "buy", volume, magic)
+                    live.assert_called_with("EURUSD", "buy", volume, magic)
 
     def test_invalid_symbols_never_initialize_terminal_or_simulate(self):
         terminal = Mock()

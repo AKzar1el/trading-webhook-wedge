@@ -13,7 +13,7 @@ from typing import Literal
 from starlette.concurrency import run_in_threadpool
 
 # Import executors
-from mt5_executor import MT5ExecutionUnknown, execute_mt5_order, is_valid_mt5_symbol
+from mt5_executor import MAX_MT5_MAGIC_NUMBER, MT5ExecutionUnknown, execute_mt5_order, is_valid_mt5_symbol
 from solana_executor import execute_solana_swap, is_valid_mint_address, is_valid_raw_amount
 
 app = FastAPI(
@@ -151,7 +151,7 @@ class AlertPayload(BaseModel):
     action: Literal["buy", "sell"]
     volume: float = Field(gt=0, allow_inf_nan=False, strict=True)
     slippage: float = Field(default=1.0, ge=0, le=100, allow_inf_nan=False, strict=True)
-    magic_number: int = Field(default=123456, ge=0, le=2**63 - 1, strict=True)
+    magic_number: int = Field(default=123456, ge=0, le=MAX_MT5_MAGIC_NUMBER, strict=True)
 
     @model_validator(mode="after")
     def validate_solana_amount(self):

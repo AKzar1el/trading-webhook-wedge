@@ -9,6 +9,7 @@ from threading import Lock
 # Safe import of MetaTrader5 since it is Windows-only
 MT5_AVAILABLE = False
 MT5_LOCK = Lock()
+MAX_MT5_MAGIC_NUMBER = 2**63 - 1
 logger = logging.getLogger(__name__)
 
 # Only documented rejection codes qualify as confirmed failures after submission.
@@ -57,8 +58,10 @@ def execute_mt5_order(symbol: str, action: str, volume: float, magic: int = 1234
     """
     Connects to the MT5 terminal and places a market order.
     """
-    if action not in ("buy", "sell") or not math.isfinite(volume) or volume <= 0:
+    if action not in ("buy", "sell") or not _positive_finite_number(volume):
         raise ValueError("Invalid MT5 action or volume.")
+    if type(magic) is not int or not 0 <= magic <= MAX_MT5_MAGIC_NUMBER:
+        raise ValueError("Invalid MT5 magic number.")
     if not is_valid_mt5_symbol(symbol):
         raise ValueError("Invalid MT5 symbol.")
 
