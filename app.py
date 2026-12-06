@@ -1,5 +1,6 @@
 import os
 import hmac
+import json
 import logging
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Depends, Request
@@ -54,6 +55,39 @@ async def get_api_key(request: Request, header_key: str | None = Depends(api_key
     if header_key and hmac.compare_digest(header_key.encode("utf-8"), API_KEY.encode("utf-8")):
         return header_key
     raise HTTPException(status_code=403, detail="Invalid X-Wedge-Key.")
+
+
+class _DuplicateJSONMember(ValueError):
+    pass
+
+
+def _unique_json_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise _DuplicateJSONMember()
+    return result
+
+
+async def require_unique_json_members(request: Request):
+    # FastAPI's decoded body has already lost duplicate keys. Inspect the cached raw bytes.
+    body = await request.body()
+    if not body:
+        return
+    try:
+        json.loads(body, object_pairs_hook=_unique_json_object)
+    except _DuplicateJSONMember:
+        raise HTTPException(status_code=422, detail=[{
+            "loc": ["body"],
+            "msg": "Duplicate JSON object members are not permitted",
+            "type": "duplicate_json_key",
+        }]) from None
+    except (ValueError, RecursionError):
+        raise HTTPException(status_code=422, detail=[{
+            "loc": ["body"],
+            "msg": "Invalid JSON body",
+            "type": "json_invalid",
+        }]) from None
+
 
 async def send_notification(title: str, message: str, success: bool = True):
     # 1. Discord Alerts
@@ -117,7 +151,7 @@ class AlertPayload(BaseModel):
                 raise ValueError("Solana symbol must be a base58-encoded 32-byte mint address.")
         return self
 
-@app.post("/webhook", dependencies=[Depends(get_api_key)])
+@app.post("/webhook", dependencies=[Depends(get_api_key), Depends(require_unique_json_members)])
 async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks):
     if payload.engine == "mt5":
         try:

@@ -1,3 +1,4 @@
+import json
 import os
 import unittest
 from types import SimpleNamespace
@@ -69,6 +70,46 @@ class WebhookTests(unittest.TestCase):
                         self.assertEqual(response.json(), {"detail": "Invalid X-Wedge-Key."})
             mt5.assert_not_called()
             solana.assert_not_awaited()
+            self.notification.assert_not_awaited()
+
+    def test_duplicate_json_members_do_not_dispatch(self):
+        fragments = (
+            '"action":"sell"',
+            '"action":"buy"',
+            r'"\u0061ction":"sell"',
+            '"volume":2',
+            '"symbol":"synthetic-private-value"',
+            '"nested":{"synthetic-private-key":1,"synthetic-private-key":2}',
+        )
+        expected = {"detail": [{
+            "loc": ["body"],
+            "msg": "Duplicate JSON object members are not permitted",
+            "type": "duplicate_json_key",
+        }]}
+        with patch.object(webhook, "execute_mt5_order", return_value={"mock": True}) as mt5, patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock, return_value={"mock": True}) as solana:
+            for payload in (MT5_PAYLOAD, SOLANA_PAYLOAD):
+                for fragment in fragments + (f'"engine":"{payload["engine"]}"',):
+                    with self.subTest(engine=payload["engine"], fragment=fragment):
+                        body = json.dumps(payload)[:-1] + "," + fragment + "}"
+                        response = self.client.post(
+                            "/webhook", content=body,
+                            headers={**self.headers, "Content-Type": "application/json"},
+                        )
+                        self.assertEqual(response.status_code, 422, response.text)
+                        self.assertEqual(response.json(), expected)
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            self.notification.assert_not_awaited()
+
+    def test_duplicate_json_members_preserve_authentication_precedence(self):
+        body = json.dumps(MT5_PAYLOAD)[:-1] + ',"action":"sell"}'
+        with patch.object(webhook, "execute_mt5_order") as executor:
+            response = self.client.post(
+                "/webhook", content=body, headers={"Content-Type": "application/json"},
+            )
+            self.assertEqual(response.status_code, 403)
+            self.assertEqual(response.json(), {"detail": "Invalid X-Wedge-Key."})
+            executor.assert_not_called()
             self.notification.assert_not_awaited()
 
     def test_invalid_payloads_do_not_dispatch(self):
