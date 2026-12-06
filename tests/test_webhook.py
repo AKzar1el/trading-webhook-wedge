@@ -591,6 +591,32 @@ class MT5ExecutorTests(unittest.TestCase):
 
 
 class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_invalid_slippage_never_reaches_network_or_simulation(self):
+        invalid = (True, False, "1", None, -0.01, 100.01, 10**400, float("nan"), float("inf"))
+        with patch.object(solana_executor.httpx, "AsyncClient", side_effect=AssertionError("Unexpected network client")) as network:
+            for enabled in ("0", "1"):
+                with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": enabled}):
+                    for slippage in invalid:
+                        with self.subTest(enabled=enabled, slippage=slippage), self.assertRaises(ValueError):
+                            await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "buy", 1, slippage)
+            network.assert_not_called()
+
+    async def test_quote_slippage_basis_points_preserve_decimal_precision(self):
+        response = Mock()
+        response.json.return_value = {"outAmount": "123"}
+        client = AsyncMock()
+        client.get.return_value = response
+        context = AsyncMock()
+        context.__aenter__.return_value = client
+        cases = ((0, 0), (0.009, 0), (0.01, 1), (0.29, 29), (0.57, 57),
+                 (1.13, 113), (1.139, 113), (2.01, 201), (99.999, 9999), (100, 10000))
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", return_value=context):
+            for slippage, expected in cases:
+                with self.subTest(slippage=slippage):
+                    await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "buy", 1, slippage)
+                    self.assertEqual(client.get.await_args.kwargs["params"]["slippageBps"], expected)
+            client.post.assert_not_awaited()
+
     async def test_invalid_raw_amounts_are_rejected_at_executor_boundary(self):
         invalid = (True, False, "1", None, 0, -1, 0.5, 2**53, 10**400, float("nan"), float("inf"))
         with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", side_effect=AssertionError("Unexpected network client")) as network:

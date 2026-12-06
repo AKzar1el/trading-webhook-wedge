@@ -1,5 +1,5 @@
 import os
-import math
+from decimal import Decimal
 import httpx
 
 BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -40,7 +40,7 @@ async def execute_solana_swap(token_address: str, action: str, amount: float, sl
     if action not in ("buy", "sell") or not is_valid_raw_amount(amount):
         raise ValueError("Invalid Solana action or raw input amount.")
     amount = int(amount)
-    if not math.isfinite(slippage) or not 0 <= slippage <= 100:
+    if type(slippage) not in (int, float) or not 0 <= slippage <= 100:
         raise ValueError("Invalid slippage percentage.")
     if not is_valid_mint_address(token_address):
         raise ValueError("Solana mint must be a base58-encoded 32-byte address.")
@@ -71,7 +71,9 @@ async def execute_solana_swap(token_address: str, action: str, amount: float, sl
             "inputMint": input_mint,
             "outputMint": output_mint,
             "amount": amount,
-            "slippageBps": int(slippage * 100),
+            # Convert the decimal percentage without binary floating-point drift.
+            # Sub-basis-point precision is rounded down, never up.
+            "slippageBps": int(Decimal(str(slippage)) * 100),
         })
         quote_response.raise_for_status()
             
