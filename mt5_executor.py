@@ -15,6 +15,11 @@ try:
 except ImportError:
     pass
 
+
+class MT5ExecutionUnknown(RuntimeError):
+    """Submission was attempted, but no order outcome could be confirmed."""
+
+
 def execute_mt5_order(symbol: str, action: str, volume: float, magic: int = 123456):
     """
     Connects to the MT5 terminal and places a market order.
@@ -61,9 +66,12 @@ def _execute_live_order(symbol, action, volume, magic):
             "type_time": mt5.ORDER_TIME_GTC,
             "type_filling": mt5.ORDER_FILLING_IOC,
         }
-        result = mt5.order_send(request)
+        try:
+            result = mt5.order_send(request)
+        except Exception as exc:
+            raise MT5ExecutionUnknown("MT5 order outcome unavailable after submission.") from exc
         if result is None:
-            raise RuntimeError("MT5 order result unavailable.")
+            raise MT5ExecutionUnknown("MT5 order outcome unavailable after submission.")
     finally:
         # A cleanup failure must not mask an order result or the primary error.
         try:

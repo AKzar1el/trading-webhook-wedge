@@ -11,7 +11,7 @@ from typing import Literal
 from starlette.concurrency import run_in_threadpool
 
 # Import executors
-from mt5_executor import execute_mt5_order
+from mt5_executor import MT5ExecutionUnknown, execute_mt5_order
 from solana_executor import execute_solana_swap, is_valid_mint_address
 
 app = FastAPI(
@@ -139,6 +139,12 @@ async def handle_alert(payload: AlertPayload):
                 status, title = "success", "Trade Executed Successfully"
             await notify_safely(title, msg, success=status != "partially_executed")
             return {"status": status, "platform": "MT5", "details": result}
+        except MT5ExecutionUnknown:
+            logger.warning("MT5 order outcome unknown after submission; reconciliation required.")
+            msg = "MetaTrader 5 order outcome is unknown. Check the terminal or broker before submitting another order."
+            await notify_safely("Trade Outcome Unknown (Review Required)", msg, success=False)
+            # Acknowledging an ambiguous submission prevents HTTP-error-driven retries.
+            return {"status": "execution_unknown", "platform": "MT5", "details": {"message": msg}}
         except Exception as e:
             logger.warning("MT5 execution failed (%s)", type(e).__name__)
             msg = "MetaTrader 5 execution failed; inspect local diagnostics."

@@ -228,6 +228,29 @@ class WebhookTests(unittest.TestCase):
         terminal.order_send.assert_called_once()
         terminal.shutdown.assert_called_once()
 
+    def test_missing_or_interrupted_order_result_requires_reconciliation(self):
+        for error in (None, RuntimeError("private broker diagnostic")):
+            with self.subTest(error=type(error).__name__):
+                terminal = Mock()
+                terminal.initialize.return_value = True
+                terminal.symbol_info_tick.return_value = SimpleNamespace(ask=1.1, bid=1.0)
+                terminal.order_send.return_value = None
+                terminal.order_send.side_effect = error
+                self.notification.reset_mock()
+                with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
+                    with self.assertLogs(level="WARNING") as logs:
+                        response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["status"], "execution_unknown")
+                self.assertNotIn("ticket", response.json()["details"])
+                self.assertNotIn("private broker diagnostic", response.text)
+                self.assertNotIn("private broker diagnostic", "\n".join(logs.output))
+                self.notification.assert_awaited_once()
+                self.assertEqual(self.notification.await_args.args[0], "Trade Outcome Unknown (Review Required)")
+                self.assertFalse(self.notification.await_args.kwargs["success"])
+                terminal.order_send.assert_called_once()
+                terminal.shutdown.assert_called_once()
+
 
 class NotificationTests(unittest.IsolatedAsyncioTestCase):
     async def test_notifications_disable_mentions_and_use_plain_telegram_text(self):
@@ -282,7 +305,7 @@ class MT5ExecutorTests(unittest.TestCase):
         terminal.symbol_info_tick.return_value = SimpleNamespace(ask=1.1, bid=1.0)
         terminal.order_send.return_value = None
         with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(mt5_executor.MT5ExecutionUnknown):
                 mt5_executor.execute_mt5_order("EURUSD", "buy", 0.1)
         terminal.shutdown.assert_called_once()
 
