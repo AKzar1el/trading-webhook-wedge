@@ -395,6 +395,23 @@ class MT5ExecutorTests(unittest.TestCase):
 
 
 class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_invalid_raw_amounts_are_rejected_at_executor_boundary(self):
+        invalid = (True, False, "1", None, 0, -1, 0.5, 2**53, 10**400, float("nan"), float("inf"))
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", side_effect=AssertionError("Unexpected network client")) as network:
+            for amount in invalid:
+                with self.subTest(amount=amount), self.assertRaises(ValueError):
+                    await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "buy", amount)
+            network.assert_not_called()
+
+    async def test_maximum_safe_raw_amount_is_preserved_as_integer(self):
+        maximum = 2**53 - 1
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "0"}):
+            for amount in (1, 1.0, maximum, float(maximum)):
+                with self.subTest(amount=amount):
+                    result = await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "buy", amount)
+                    self.assertEqual(result["amount"], int(amount))
+                    self.assertIs(type(result["amount"]), int)
+
     async def test_invalid_mints_never_reach_network_or_simulation(self):
         with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", side_effect=AssertionError("Unexpected network client")) as network:
             for mint in ("2" * 32, "1" * 33, "z" * 44, "0" * 32):
