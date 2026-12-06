@@ -251,6 +251,27 @@ class WebhookTests(unittest.TestCase):
                 terminal.order_send.assert_called_once()
                 terminal.shutdown.assert_called_once()
 
+    def test_nonfinal_mt5_return_codes_require_reconciliation(self):
+        for retcode in (10008, 10028):
+            with self.subTest(retcode=retcode):
+                terminal = Mock()
+                terminal.initialize.return_value = True
+                terminal.symbol_info_tick.return_value = SimpleNamespace(ask=1.1, bid=1.0)
+                terminal.TRADE_RETCODE_DONE = 10009
+                terminal.TRADE_RETCODE_DONE_PARTIAL = 10010
+                terminal.TRADE_RETCODE_PLACED = 10008
+                terminal.TRADE_RETCODE_LOCKED = 10028
+                terminal.order_send.return_value = SimpleNamespace(retcode=retcode, comment="pending")
+                self.notification.reset_mock()
+                with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
+                    response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["status"], "execution_unknown")
+                self.assertEqual(self.notification.await_args.args[0], "Trade Outcome Unknown (Review Required)")
+                self.assertFalse(self.notification.await_args.kwargs["success"])
+                terminal.order_send.assert_called_once()
+                terminal.shutdown.assert_called_once()
+
 
     def test_malformed_mt5_results_require_reconciliation(self):
         confirmed = {"retcode": 10009, "order": 123, "volume": 0.1, "price": 1.1, "comment": "done"}

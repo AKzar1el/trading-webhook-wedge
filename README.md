@@ -77,7 +77,7 @@ Discord and Telegram notifications are best-effort: a delivery failure is logged
 
 MT5 validates the selected tick price (ask for a buy, bid for a sell) before submitting an order. Missing, non-numeric, non-finite, zero, or negative prices cause a pre-submission failure. MT5 terminal shutdown failures are logged separately and do not replace a confirmed order result or the original execution error. Inspect local diagnostics if shutdown fails; do not assume an order was rejected solely because cleanup failed.
 
-If MT5's order submission call raises an exception, returns no result, or returns malformed or incomplete execution details, the webhook acknowledges the request with HTTP 200 and `status: execution_unknown`. This is neither a success nor a confirmed rejection: reconcile the order in the terminal or with the broker before any retry. The bridge does not automatically retry or provide durable deduplication.
+If MT5's order submission call raises an exception, returns no result, returns malformed or incomplete execution details, or reports an order placed (`TRADE_RETCODE_PLACED`) or a request locked for processing (`TRADE_RETCODE_LOCKED`), the webhook acknowledges the request with HTTP 200 and `status: execution_unknown`. This is neither a success nor a confirmed rejection: reconcile the order in the terminal or with the broker before any retry. The bridge does not automatically retry or provide durable deduplication.
 
 ## Development tests
 

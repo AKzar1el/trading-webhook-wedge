@@ -84,6 +84,9 @@ def _execute_live_order(symbol, action, volume, magic):
     retcode = getattr(result, "retcode", None)
     if type(retcode) is not int:
         raise MT5ExecutionUnknown("MT5 returned an invalid order outcome after submission.")
+    # A placed order or locked request is not a confirmed rejection or fill.
+    if retcode in (mt5.TRADE_RETCODE_PLACED, mt5.TRADE_RETCODE_LOCKED):
+        raise MT5ExecutionUnknown("MT5 order outcome is not final; reconciliation required.")
     partial = retcode == mt5.TRADE_RETCODE_DONE_PARTIAL
     if retcode != mt5.TRADE_RETCODE_DONE and not partial:
         raise Exception(f"order_send failed (code: {retcode})")
