@@ -167,6 +167,40 @@ class WebhookTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 422, response.text)
             executor.assert_not_called()
 
+    def test_solana_fractional_json_amounts_cannot_round_to_integers(self):
+        cases = (
+            "1.0000000000000000001", "0.99999999999999999999",
+            "9007199254740991.1", "10000000000000000001e-19",
+        )
+        with patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock, return_value={"mock": True}) as executor:
+            for value in cases:
+                with self.subTest(value=value):
+                    body = json.dumps({**SOLANA_PAYLOAD, "volume": 1}).replace('"volume": 1', '"volume": ' + value)
+                    response = self.client.post(
+                        "/webhook", content=body,
+                        headers={**self.headers, "Content-Type": "application/json"},
+                    )
+                    self.assertEqual(response.status_code, 422, response.text)
+                    self.assertEqual(response.json(), {"detail": [{
+                        "loc": ["body", "volume"],
+                        "msg": "Solana volume must be an integer in raw input units",
+                        "type": "solana_raw_amount",
+                    }]})
+            executor.assert_not_awaited()
+            self.notification.assert_not_awaited()
+
+    def test_solana_exact_integer_json_amounts_remain_valid(self):
+        for value, expected in (("1.0", 1), ("1e3", 1000), ("9007199254740991.0", 2**53 - 1)):
+            with self.subTest(value=value):
+                body = json.dumps({**SOLANA_PAYLOAD, "volume": 1}).replace('"volume": 1', '"volume": ' + value)
+                response = self.client.post(
+                    "/webhook", content=body,
+                    headers={**self.headers, "Content-Type": "application/json"},
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["status"], "simulated")
+                self.assertEqual(response.json()["details"]["amount"], expected)
+
     def test_solana_mint_with_leading_zero_bytes_is_valid(self):
         response = self.client.post(
             "/webhook", json={**SOLANA_PAYLOAD, "symbol": "1" * 31 + "2"}, headers=self.headers

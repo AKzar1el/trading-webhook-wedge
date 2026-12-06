@@ -2,6 +2,7 @@ import os
 import hmac
 import json
 import logging
+from decimal import Decimal, DecimalException
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Depends, Request
 from fastapi.exceptions import RequestValidationError
@@ -68,25 +69,35 @@ def _unique_json_object(pairs):
     return result
 
 
-async def require_unique_json_members(request: Request):
-    # FastAPI's decoded body has already lost duplicate keys. Inspect the cached raw bytes.
+async def validate_raw_json(request: Request):
+    # FastAPI's decoded body has already lost duplicate keys and decimal precision.
+    # Inspect the cached raw bytes before allowing adapter dispatch.
     body = await request.body()
     if not body:
         return
     try:
-        json.loads(body, object_pairs_hook=_unique_json_object)
+        raw = json.loads(body, object_pairs_hook=_unique_json_object, parse_float=Decimal)
     except _DuplicateJSONMember:
         raise HTTPException(status_code=422, detail=[{
             "loc": ["body"],
             "msg": "Duplicate JSON object members are not permitted",
             "type": "duplicate_json_key",
         }]) from None
-    except (ValueError, RecursionError):
+    except (ValueError, RecursionError, DecimalException):
         raise HTTPException(status_code=422, detail=[{
             "loc": ["body"],
             "msg": "Invalid JSON body",
             "type": "json_invalid",
         }]) from None
+
+    if isinstance(raw, dict) and raw.get("engine") == "solana":
+        volume = raw.get("volume")
+        if isinstance(volume, Decimal) and volume != volume.to_integral_value():
+            raise HTTPException(status_code=422, detail=[{
+                "loc": ["body", "volume"],
+                "msg": "Solana volume must be an integer in raw input units",
+                "type": "solana_raw_amount",
+            }])
 
 
 async def send_notification(title: str, message: str, success: bool = True):
@@ -151,7 +162,7 @@ class AlertPayload(BaseModel):
                 raise ValueError("Solana symbol must be a base58-encoded 32-byte mint address.")
         return self
 
-@app.post("/webhook", dependencies=[Depends(get_api_key), Depends(require_unique_json_members)])
+@app.post("/webhook", dependencies=[Depends(get_api_key), Depends(validate_raw_json)])
 async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks):
     if payload.engine == "mt5":
         try:

@@ -75,6 +75,8 @@ Validation errors identify known fields but do not echo submitted values or unkn
 
 JSON object member names must be unique, even when repeated names have identical values or use different escape sequences. Duplicate members anywhere in the body return HTTP 422 with a body-level `duplicate_json_key` error, without dispatching an adapter or exposing the submitted names or values.
 
+Solana amounts must also be exact integers in the original JSON, before floating-point conversion. Fractional values that would round to an integer are rejected with HTTP 422 and a `solana_raw_amount` error on `volume`. Integer-valued decimal and exponent notation remain supported within the safe range.
+
 Discord and Telegram notifications are best-effort and run after the HTTP response is sent, so a slow notification service does not delay the webhook acknowledgement. A delivery failure is logged without changing the execution outcome or retrying the order. Notifications are not durably queued and can be lost if the process stops. Discord mentions are disabled, and Telegram alerts use plain text so symbols do not interfere with message parsing.
 
 MT5 validates the selected tick price (ask for a buy, bid for a sell) before submitting an order. Missing, non-numeric, non-finite, zero, or negative prices cause a pre-submission failure. MT5 terminal shutdown failures are logged separately and do not replace a confirmed order result or the original execution error. Inspect local diagnostics if shutdown fails; do not assume an order was rejected solely because cleanup failed.
