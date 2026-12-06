@@ -50,6 +50,7 @@ async def send_notification(title: str, message: str, success: bool = True):
     if DISCORD_WEBHOOK_URL:
         color = 3066993 if success else 15158332
         payload = {
+            "allowed_mentions": {"parse": []},
             "embeds": [{
                 "title": title,
                 "description": message,
@@ -66,18 +67,26 @@ async def send_notification(title: str, message: str, success: bool = True):
     # 2. Telegram Alerts
     if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
         emoji = "✅" if success else "❌"
-        text = f"{emoji} *{title}*\n\n{message}"
+        text = f"{emoji} {title}\n\n{message}"
         url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
         try:
             async with httpx.AsyncClient() as client:
                 response = await client.post(url, json={
                     "chat_id": TELEGRAM_CHAT_ID,
-                    "text": text,
-                    "parse_mode": "Markdown"
+                    "text": text
                 })
                 response.raise_for_status()
         except Exception as e:
             logger.warning("Telegram notification failed (%s)", type(e).__name__)
+
+
+async def notify_safely(title: str, message: str, success: bool = True):
+    # A notification failure must never turn an executed order into a retryable error.
+    try:
+        await send_notification(title, message, success=success)
+    except Exception as e:
+        logger.warning("Notification dispatch failed (%s)", type(e).__name__)
+
 
 class AlertPayload(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -112,15 +121,15 @@ async def handle_alert(payload: AlertPayload):
                 volume=payload.volume,
                 magic=payload.magic_number
             )
-            msg = f"**Platform**: MetaTrader 5\n**Symbol**: {payload.symbol}\n**Action**: {payload.action.upper()}\n**Volume**: {payload.volume}\n**Ticket**: {result.get('ticket', 'N/A')}"
+            msg = f"Platform: MetaTrader 5\nSymbol: {payload.symbol}\nAction: {payload.action.upper()}\nVolume: {payload.volume}\nTicket: {result.get('ticket', 'N/A')}"
             status = "simulated" if result.get("mock") else "success"
             title = "Trade Simulated" if status == "simulated" else "Trade Executed Successfully"
-            await send_notification(title, msg, success=True)
+            await notify_safely(title, msg, success=True)
             return {"status": status, "platform": "MT5", "details": result}
         except Exception as e:
             logger.warning("MT5 execution failed (%s)", type(e).__name__)
             msg = "MetaTrader 5 execution failed; inspect local diagnostics."
-            await send_notification("Trade Execution Failed", msg, success=False)
+            await notify_safely("Trade Execution Failed", msg, success=False)
             raise HTTPException(status_code=500, detail="MT5 execution failed.") from None
             
     elif payload.engine == "solana":
@@ -131,15 +140,15 @@ async def handle_alert(payload: AlertPayload):
                 amount=int(payload.volume),
                 slippage=payload.slippage
             )
-            msg = f"**Platform**: Solana DEX\n**Token**: {payload.symbol}\n**Action**: {payload.action.upper()}\n**Amount**: {payload.volume}\n**Tx Signature**: {result.get('tx_signature', 'N/A')}"
+            msg = f"Platform: Solana DEX\nToken: {payload.symbol}\nAction: {payload.action.upper()}\nAmount: {payload.volume}\nTx Signature: {result.get('tx_signature', 'N/A')}"
             status = "simulated" if result.get("mock") else "quote_only"
             title = "Trade Simulated" if status == "simulated" else "Quote Retrieved (No Trade Executed)"
-            await send_notification(title, msg, success=True)
+            await notify_safely(title, msg, success=True)
             return {"status": status, "platform": "Solana", "details": result}
         except Exception as e:
             logger.warning("Solana request failed (%s)", type(e).__name__)
             msg = "Solana request failed; inspect local diagnostics."
-            await send_notification("Solana Request Failed", msg, success=False)
+            await notify_safely("Solana Request Failed", msg, success=False)
             raise HTTPException(status_code=500, detail="Solana request failed.") from None
             
     else:

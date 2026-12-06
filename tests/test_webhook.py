@@ -122,6 +122,50 @@ class WebhookTests(unittest.TestCase):
         self.assertNotIn("secret diagnostic", response.text)
         self.assertNotIn("secret diagnostic", str(self.notification.await_args))
 
+    def test_notification_exception_preserves_successful_webhook_outcome(self):
+        self.notification.side_effect = RuntimeError("notification secret")
+        for payload in (MT5_PAYLOAD, SOLANA_PAYLOAD):
+            with self.subTest(engine=payload["engine"]):
+                response = self.client.post("/webhook", json=payload, headers=self.headers)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["status"], "simulated")
+        self.assertEqual(self.notification.await_count, 2)
+
+    def test_notification_exception_preserves_executor_error(self):
+        self.notification.side_effect = RuntimeError("notification secret")
+        with patch.object(webhook, "execute_mt5_order", side_effect=RuntimeError("broker secret")):
+            response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.json(), {"detail": "MT5 execution failed."})
+        self.notification.assert_awaited_once()
+
+
+class NotificationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_notifications_disable_mentions_and_use_plain_telegram_text(self):
+        client = AsyncMock()
+        client.post.return_value = Mock()
+        context = AsyncMock()
+        context.__aenter__.return_value = client
+        with patch.multiple(webhook, DISCORD_WEBHOOK_URL="https://discord.example/webhook", TELEGRAM_BOT_TOKEN="test", TELEGRAM_CHAT_ID="123"), patch.object(webhook.httpx, "AsyncClient", return_value=context):
+            await webhook.send_notification("Trade Simulated", "Symbol: _@everyone_[test]")
+        self.assertEqual(client.post.await_count, 2)
+        discord = client.post.await_args_list[0].kwargs["json"]
+        telegram = client.post.await_args_list[1].kwargs["json"]
+        self.assertEqual(discord["allowed_mentions"], {"parse": []})
+        self.assertNotIn("parse_mode", telegram)
+        self.assertIn("Symbol: _@everyone_[test]", telegram["text"])
+
+    async def test_discord_failure_does_not_prevent_telegram_delivery(self):
+        client = AsyncMock()
+        client.post.side_effect = [RuntimeError("secret URL"), Mock()]
+        context = AsyncMock()
+        context.__aenter__.return_value = client
+        with patch.multiple(webhook, DISCORD_WEBHOOK_URL="https://discord.example/webhook", TELEGRAM_BOT_TOKEN="test", TELEGRAM_CHAT_ID="123"), patch.object(webhook.httpx, "AsyncClient", return_value=context):
+            with self.assertLogs(webhook.logger, level="WARNING") as logs:
+                await webhook.send_notification("Trade Simulated", "Test")
+        self.assertEqual(client.post.await_count, 2)
+        self.assertNotIn("secret URL", "\n".join(logs.output))
+
 
 class MT5ExecutorTests(unittest.TestCase):
     def test_invalid_action_is_not_converted_to_sell(self):
