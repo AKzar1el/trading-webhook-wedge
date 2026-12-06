@@ -71,6 +71,8 @@ For Solana, `volume` is a positive integer in raw units of the **input** token (
 
 Response status is `simulated` for a dry run, `quote_only` for a Solana quote, or `success` for a reported MT5 execution. No simulated response contains a fake transaction signature or order ticket. Invalid payloads return 422, invalid keys return 403, and missing authentication configuration returns 503.
 
+Validation errors identify known fields but do not echo submitted values or unknown field names. Multiple unknown fields produce one body-level `extra_forbidden` error.
+
 Discord and Telegram notifications are best-effort: a delivery failure is logged without changing the execution outcome or retrying the order. Discord mentions are disabled, and Telegram alerts use plain text so symbols do not interfere with message parsing.
 
 ## Development tests

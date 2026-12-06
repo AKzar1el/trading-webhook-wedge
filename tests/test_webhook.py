@@ -79,6 +79,25 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 422, response.text)
                 executor.assert_not_called()
 
+    def test_unknown_fields_are_redacted_without_hiding_known_field_errors(self):
+        payload = {
+            **MT5_PAYLOAD, "volume": 0,
+            "synthetic-private-field": "synthetic-private-value",
+            "another-private-field": {"nested": "sensitive"},
+        }
+        with patch.object(webhook, "execute_mt5_order") as executor:
+            response = self.client.post("/webhook", json=payload, headers=self.headers)
+            self.assertEqual(response.status_code, 422)
+            for value in ("synthetic-private-field", "synthetic-private-value", "another-private-field", "sensitive"):
+                self.assertNotIn(value, response.text)
+            errors = response.json()["detail"]
+            extra_errors = [error for error in errors if error["type"] == "extra_forbidden"]
+            self.assertEqual(len(extra_errors), 1)
+            self.assertEqual(extra_errors[0]["loc"], ["body"])
+            self.assertTrue(any(error["loc"] == ["body", "volume"] for error in errors))
+            executor.assert_not_called()
+            self.notification.assert_not_awaited()
+
     def test_invalid_solana_raw_units_and_mints_do_not_dispatch(self):
         with patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as executor:
             for changes in (

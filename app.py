@@ -28,11 +28,18 @@ logger = logging.getLogger(__name__)
 
 @app.exception_handler(RequestValidationError)
 async def invalid_payload(request, exc: RequestValidationError):
-    # Do not echo arbitrary request values or non-finite numbers in error responses.
-    return JSONResponse(status_code=422, content={"detail": [
-        {"loc": error["loc"], "msg": error["msg"], "type": error["type"]}
-        for error in exc.errors()
-    ]})
+    # Unknown field names are also untrusted input; report them once without echoing them.
+    details = []
+    unknown_field_reported = False
+    for error in exc.errors():
+        if error["type"] == "extra_forbidden":
+            if unknown_field_reported:
+                continue
+            unknown_field_reported = True
+            details.append({"loc": ["body"], "msg": "Extra inputs are not permitted", "type": "extra_forbidden"})
+        else:
+            details.append({"loc": error["loc"], "msg": error["msg"], "type": error["type"]})
+    return JSONResponse(status_code=422, content={"detail": details})
 
 DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "")
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
