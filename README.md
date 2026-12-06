@@ -77,7 +77,7 @@ Discord and Telegram notifications are best-effort: a delivery failure is logged
 
 MT5 terminal shutdown failures are logged separately and do not replace a confirmed order result or the original execution error. Inspect local diagnostics if shutdown fails; do not assume an order was rejected solely because cleanup failed.
 
-If MT5's order submission call raises an exception or returns no result, the webhook acknowledges the request with HTTP 200 and `status: execution_unknown`. This is neither a success nor a confirmed rejection: reconcile the order in the terminal or with the broker before any retry. The bridge does not automatically retry or provide durable deduplication.
+If MT5's order submission call raises an exception, returns no result, or returns malformed or incomplete execution details, the webhook acknowledges the request with HTTP 200 and `status: execution_unknown`. This is neither a success nor a confirmed rejection: reconcile the order in the terminal or with the broker before any retry. The bridge does not automatically retry or provide durable deduplication.
 
 ## Development tests
 

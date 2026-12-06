@@ -252,6 +252,37 @@ class WebhookTests(unittest.TestCase):
                 terminal.shutdown.assert_called_once()
 
 
+    def test_malformed_mt5_results_require_reconciliation(self):
+        confirmed = {"retcode": 10009, "order": 123, "volume": 0.1, "price": 1.1, "comment": "done"}
+        malformed = (
+            {},
+            {**confirmed, "retcode": "10009"},
+            {**confirmed, "order": None},
+            {**confirmed, "volume": float("nan")},
+            {**confirmed, "volume": 0},
+            {**confirmed, "price": float("inf")},
+            {**confirmed, "comment": None},
+            {**confirmed, "retcode": 10010, "volume": None},
+        )
+        for fields in malformed:
+            with self.subTest(fields=fields):
+                terminal = Mock()
+                terminal.initialize.return_value = True
+                terminal.symbol_info_tick.return_value = SimpleNamespace(ask=1.1, bid=1.0)
+                terminal.TRADE_RETCODE_DONE = 10009
+                terminal.TRADE_RETCODE_DONE_PARTIAL = 10010
+                terminal.order_send.return_value = SimpleNamespace(**fields)
+                self.notification.reset_mock()
+                with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
+                    response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["status"], "execution_unknown")
+                self.assertNotIn("ticket", response.json()["details"])
+                self.assertFalse(self.notification.await_args.kwargs["success"])
+                terminal.order_send.assert_called_once()
+                terminal.shutdown.assert_called_once()
+
+
 class NotificationTests(unittest.IsolatedAsyncioTestCase):
     async def test_notifications_disable_mentions_and_use_plain_telegram_text(self):
         client = AsyncMock()

@@ -79,16 +79,32 @@ def _execute_live_order(symbol, action, volume, magic):
         except Exception as exc:
             logger.warning("MT5 terminal shutdown failed (%s)", type(exc).__name__)
 
-    partial = result.retcode == mt5.TRADE_RETCODE_DONE_PARTIAL
-    if result.retcode != mt5.TRADE_RETCODE_DONE and not partial:
-        raise Exception(f"order_send failed: {result.comment} (code: {result.retcode})")
+    retcode = getattr(result, "retcode", None)
+    if type(retcode) is not int:
+        raise MT5ExecutionUnknown("MT5 returned an invalid order outcome after submission.")
+    partial = retcode == mt5.TRADE_RETCODE_DONE_PARTIAL
+    if retcode != mt5.TRADE_RETCODE_DONE and not partial:
+        raise Exception(f"order_send failed (code: {retcode})")
+
+    # Incomplete or non-serializable execution data must not trigger a retry.
+    ticket = getattr(result, "order", None)
+    filled_volume = getattr(result, "volume", None)
+    price = getattr(result, "price", None)
+    comment = getattr(result, "comment", None)
+    if (
+        type(ticket) is not int or ticket < 0
+        or type(filled_volume) not in (int, float) or not math.isfinite(filled_volume) or filled_volume <= 0
+        or type(price) not in (int, float) or not math.isfinite(price)
+        or not isinstance(comment, str)
+    ):
+        raise MT5ExecutionUnknown("MT5 returned incomplete execution details after submission.")
 
     details = {
-        "ticket": result.order,
-        "volume": result.volume,
-        "price": result.price,
-        "retcode": result.retcode,
-        "comment": result.comment
+        "ticket": ticket,
+        "volume": filled_volume,
+        "price": price,
+        "retcode": retcode,
+        "comment": comment
     }
     if partial:
         # A partial fill is an execution, not a rejection eligible for retry.
