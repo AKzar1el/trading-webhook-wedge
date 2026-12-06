@@ -4,16 +4,16 @@
 [![License](https://img.shields.io/github/license/AKzar1el/trading-webhook-wedge)](https://github.com/AKzar1el/trading-webhook-wedge/blob/main/LICENSE)
 [![Stars](https://img.shields.io/github/stars/AKzar1el/trading-webhook-wedge?style=social)](https://github.com/AKzar1el/trading-webhook-wedge/stargazers)
 
-A secure, lightweight webhook-to-execution bridge ("wedge") designed to link external charting platforms (like TradingView alerts or custom scripts) directly to execution engines:
+A lightweight, simulation-first webhook bridge ("wedge") designed to link external charting platforms or custom scripts to these adapters:
 *   **MetaTrader 5 (MT5)** (via official Python API)
-*   **Solana DEX** (via Jupiter Aggregator API)
+*   **Solana DEX** (simulation and experimental Jupiter quotes only; no signing or execution)
 
 This tool fills a key gap for retail traders: it lets you automate trades directly from TradingView charts/indicators without paying monthly subscriptions to closed-source middleman SaaS platforms.
 
 ## 🛡️ Features
-*   **High-Security Authentication**: Webhooks are verified using a secure token signature (`X-Wedge-Key`) to prevent unauthorized deal injections.
+*   **Fail-closed Authentication**: Webhooks require a configured shared secret (`X-Wedge-Key`); missing configuration rejects requests. This is a bearer key, not a cryptographic signature.
 *   **Decoupled Architecture**: Easily extendable to other platforms (e.g. Binance, Bybit, dYdX).
-*   **Windows & Linux Friendly**: Provides safe import mock fallbacks for Windows-dependent libraries (like MetaTrader5) when running in local development or cloud environments.
+*   **Simulation First**: Both adapters simulate by default, including on Windows. Simulation responses never claim that a real trade occurred.
 
 ## 🚀 Setup Instructions
 
@@ -24,10 +24,9 @@ pip install -r requirements.txt
 ```
 
 ### 2. Configure Environment Variables
-Set your secure API key and platform keys:
+Set a unique, randomly generated API key. Never commit credentials:
 ```bash
 export WEDGE_API_KEY="your-super-secure-webhook-key"
-export SOLANA_PRIVATE_KEY="your-solana-wallet-private-key"
 
 # Optional Discord/Telegram notifications (leave empty to disable)
 export DISCORD_WEBHOOK_URL="https://discord.com/api/webhooks/..."
@@ -35,24 +34,26 @@ export TELEGRAM_BOT_TOKEN="your-telegram-bot-token"
 export TELEGRAM_CHAT_ID="your-chat-id"
 ```
 
+Both adapters default to simulation. The legacy `SOLANA_PRIVATE_KEY` setting is no longer used: the Solana adapter never signs or submits a transaction. The optional `WEDGE_ENABLE_SOLANA_QUOTES=1` enables the existing experimental quote-only path (upstream availability is not guaranteed). Existing MT5 terminal execution now requires the explicit `WEDGE_ENABLE_LIVE_MT5=1` opt-in; enabling it without an available MT5 library fails instead of silently simulating. Use a demo terminal for testing.
+
 ### 3. Run the Webhook Server
 Start the FastAPI server:
 ```bash
-uvicorn app:app --host 0.0.0.0 --port 8000
+uvicorn app:app --host 127.0.0.1 --port 8000
 ```
 
 ---
 
 ## 🎯 Connecting to TradingView
 In your TradingView Alert settings, configure the alert:
-1.  **Webhook URL**: `http://your-server-ip:8000/webhook`
+1.  **Webhook URL**: `https://your-webhook-gateway.example/webhook` (use HTTPS and a trusted relay or gateway that adds the authentication header; do not expose the development server directly).
 2.  **Message Body (JSON)**:
     ```json
     {
       "engine": "solana",
-      "symbol": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", // USDC Mint
+      "symbol": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "action": "buy",
-      "volume": 100000000 // 100 USDC (in decimals)
+      "volume": 100000000
     }
     ```
     Or for MetaTrader 5:
@@ -64,7 +65,19 @@ In your TradingView Alert settings, configure the alert:
       "volume": 0.1
     }
     ```
-3.  **HTTP Headers**: Ensure your alert includes the header `X-Wedge-Key: your-super-secure-webhook-key`.
+3.  **HTTP Headers**: The request must include `X-Wedge-Key` with your configured secret. If the sender cannot set custom headers, use a trusted relay; do not put the key in the URL or alert body.
+
+For Solana, `volume` is a positive integer in raw units of the **input** token (wrapped SOL for buys, the specified mint for sells), limited to safely representable integers. For MT5, it is a positive lot size. Only `buy` and `sell` are accepted.
+
+Response status is `simulated` for a dry run, `quote_only` for a Solana quote, or `success` for a reported MT5 execution. No simulated response contains a fake transaction signature or order ticket. Invalid payloads return 422, invalid keys return 403, and missing authentication configuration returns 503.
+
+## Development tests
+
+Run the offline regression suite (no real orders, wallet keys, or network notifications):
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ## Disclaimer
 This software is for educational purposes only. Automated trading involves significant risk. Always test configurations on demo/paper accounts before exposing live capital.

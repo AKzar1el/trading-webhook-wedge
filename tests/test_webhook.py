@@ -1,0 +1,182 @@
+import os
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+from fastapi.testclient import TestClient
+
+import app as webhook
+import mt5_executor
+import solana_executor
+
+
+MT5_PAYLOAD = {"engine": "mt5", "symbol": "EURUSD", "action": "buy", "volume": 0.1}
+SOLANA_PAYLOAD = {
+    "engine": "solana",
+    "symbol": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "action": "buy",
+    "volume": 100000000,
+}
+
+
+class WebhookTests(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(webhook.app)
+        self.addCleanup(self.client.close)
+        self.headers = {"X-Wedge-Key": "unit-test-only"}
+        self.env = patch.dict(os.environ, {
+            "WEDGE_ENABLE_LIVE_MT5": "0",
+            "WEDGE_ENABLE_SOLANA_QUOTES": "0",
+        })
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.key = patch.object(webhook, "API_KEY", "unit-test-only")
+        self.key.start()
+        self.addCleanup(self.key.stop)
+        self.notify = patch.object(webhook, "send_notification", new_callable=AsyncMock)
+        self.notification = self.notify.start()
+        self.addCleanup(self.notify.stop)
+
+    def test_health_is_available_without_key(self):
+        self.assertEqual(self.client.get("/health").json(), {"status": "online"})
+
+    def test_missing_or_legacy_configuration_fails_closed(self):
+        for key in ("", " ", "default-secure-wedge-key"):
+            with self.subTest(key=key), patch.object(webhook, "API_KEY", key):
+                with patch.object(webhook, "execute_mt5_order") as executor:
+                    response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
+                    self.assertEqual(response.status_code, 503)
+                    executor.assert_not_called()
+
+    def test_wrong_and_missing_keys_do_not_dispatch(self):
+        with patch.object(webhook, "execute_mt5_order") as executor:
+            for headers in ({}, {"X-Wedge-Key": "wrong"}):
+                self.assertEqual(self.client.post("/webhook", json=MT5_PAYLOAD, headers=headers).status_code, 403)
+            executor.assert_not_called()
+
+    def test_invalid_payloads_do_not_dispatch(self):
+        invalid = [
+            {"engine": "unknown"}, {"action": "hold"}, {"action": "BUY"},
+            {"volume": 0}, {"volume": -1}, {"volume": True}, {"volume": "1"},
+            {"symbol": " "}, {"slippage": -1}, {"slippage": 101},
+            {"magic_number": -1}, {"magic_number": None}, {"unexpected": True},
+        ]
+        with patch.object(webhook, "execute_mt5_order") as executor:
+            for changes in invalid:
+                with self.subTest(changes=changes):
+                    response = self.client.post("/webhook", json={**MT5_PAYLOAD, **changes}, headers=self.headers)
+                    self.assertEqual(response.status_code, 422, response.text)
+            executor.assert_not_called()
+
+    def test_non_finite_json_returns_422(self):
+        for value in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(value=value), patch.object(webhook, "execute_mt5_order") as executor:
+                response = self.client.post(
+                    "/webhook",
+                    content='{"engine":"mt5","symbol":"EURUSD","action":"buy","volume":' + value + "}",
+                    headers={**self.headers, "Content-Type": "application/json"},
+                )
+                self.assertEqual(response.status_code, 422, response.text)
+                executor.assert_not_called()
+
+    def test_invalid_solana_raw_units_and_mints_do_not_dispatch(self):
+        with patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as executor:
+            for changes in ({"volume": 0.5}, {"volume": 2**53}, {"symbol": "not-a-mint"}):
+                with self.subTest(changes=changes):
+                    response = self.client.post("/webhook", json={**SOLANA_PAYLOAD, **changes}, headers=self.headers)
+                    self.assertEqual(response.status_code, 422, response.text)
+            executor.assert_not_called()
+
+    def test_mt5_default_does_not_send_orders_even_if_installed(self):
+        terminal = Mock()
+        with patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
+            response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "simulated")
+        self.assertNotIn("ticket", response.json()["details"])
+        self.assertEqual(self.notification.await_args.args[0], "Trade Simulated")
+        terminal.initialize.assert_not_called()
+        terminal.order_send.assert_not_called()
+
+    def test_solana_simulation_uses_no_network(self):
+        with patch.object(solana_executor.httpx, "AsyncClient") as network:
+            response = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["status"], "simulated")
+            self.assertNotIn("tx_signature", response.json()["details"])
+            self.assertEqual(response.json()["details"]["amount"], 100000000)
+            network.assert_not_called()
+
+    def test_quote_only_never_claims_execution(self):
+        with patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as executor:
+            executor.return_value = {"status": "quote_only", "quote": {}}
+            response = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+            self.assertEqual(response.json()["status"], "quote_only")
+            self.assertIsInstance(executor.await_args.kwargs["amount"], int)
+            self.assertEqual(self.notification.await_args.args[0], "Quote Retrieved (No Trade Executed)")
+
+    def test_executor_failure_is_redacted(self):
+        with patch.object(webhook, "execute_mt5_order", side_effect=RuntimeError("secret diagnostic")):
+            response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
+        self.assertEqual(response.status_code, 500)
+        self.assertNotIn("secret diagnostic", response.text)
+        self.assertNotIn("secret diagnostic", str(self.notification.await_args))
+
+
+class MT5ExecutorTests(unittest.TestCase):
+    def test_invalid_action_is_not_converted_to_sell(self):
+        with self.assertRaises(ValueError):
+            mt5_executor.execute_mt5_order("EURUSD", "hold", 0.1)
+
+    def test_live_opt_in_without_library_fails(self):
+        with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", False):
+            with self.assertRaises(RuntimeError):
+                mt5_executor.execute_mt5_order("EURUSD", "buy", 0.1)
+
+    def test_missing_tick_shuts_down_without_order(self):
+        terminal = Mock()
+        terminal.initialize.return_value = True
+        terminal.symbol_info_tick.return_value = None
+        with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
+            with self.assertRaises(RuntimeError):
+                mt5_executor.execute_mt5_order("EURUSD", "buy", 0.1)
+        terminal.shutdown.assert_called_once()
+        terminal.order_send.assert_not_called()
+
+    def test_missing_order_result_shuts_down(self):
+        terminal = Mock()
+        terminal.initialize.return_value = True
+        terminal.symbol_info_tick.return_value = SimpleNamespace(ask=1.1, bid=1.0)
+        terminal.order_send.return_value = None
+        with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
+            with self.assertRaises(RuntimeError):
+                mt5_executor.execute_mt5_order("EURUSD", "buy", 0.1)
+        terminal.shutdown.assert_called_once()
+
+
+class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_invalid_action_never_reaches_network(self):
+        with patch.object(solana_executor.httpx, "AsyncClient") as network:
+            with self.assertRaises(ValueError):
+                await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "hold", 1)
+            network.assert_not_called()
+
+    async def test_opt_in_quote_only_performs_read_only_request(self):
+        response = Mock()
+        response.json.return_value = {"outAmount": "123"}
+        client = AsyncMock()
+        client.get.return_value = response
+        context = AsyncMock()
+        context.__aenter__.return_value = client
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", return_value=context):
+            result = await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "buy", 100)
+        self.assertEqual(result["status"], "quote_only")
+        self.assertNotIn("tx_signature", result)
+        client.get.assert_awaited_once()
+        self.assertEqual(client.get.await_args.kwargs["params"]["amount"], 100)
+        client.post.assert_not_awaited()
+        response.raise_for_status.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

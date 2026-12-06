@@ -1,7 +1,11 @@
 import sys
+import os
+import math
+from threading import Lock
 
 # Safe import of MetaTrader5 since it is Windows-only
 MT5_AVAILABLE = False
+MT5_LOCK = Lock()
 try:
     if sys.platform == "win32":
         import MetaTrader5 as mt5
@@ -13,43 +17,53 @@ def execute_mt5_order(symbol: str, action: str, volume: float, magic: int = 1234
     """
     Connects to the MT5 terminal and places a market order.
     """
-    if not MT5_AVAILABLE:
-        # Mock fallback for development / non-Windows environments
-        print(f"[Mock MT5] Executing: {action.upper()} {volume} lots of {symbol}")
+    if action not in ("buy", "sell") or not math.isfinite(volume) or volume <= 0:
+        raise ValueError("Invalid MT5 action or volume.")
+
+    if os.getenv("WEDGE_ENABLE_LIVE_MT5", "") != "1":
         return {
             "mock": True,
             "symbol": symbol,
             "action": action,
             "volume": volume,
-            "ticket": 999999,
-            "comment": "Mock trade executed successfully."
+            "comment": "Simulation only; no order sent."
         }
 
-    # Initialize MT5 connection
+    if not MT5_AVAILABLE:
+        raise RuntimeError("Live MT5 execution requested but MT5 is unavailable.")
+
+    # MT5 uses a shared terminal connection; serialize initialize/send/shutdown.
+    with MT5_LOCK:
+        return _execute_live_order(symbol, action, volume, magic)
+
+
+def _execute_live_order(symbol, action, volume, magic):
     if not mt5.initialize():
         raise Exception(f"initialize() failed, error code: {mt5.last_error()}")
 
-    # Prepare order request
-    order_type = mt5.ORDER_TYPE_BUY if action.lower() == "buy" else mt5.ORDER_TYPE_SELL
-    price = mt5.symbol_info_tick(symbol).ask if action.lower() == "buy" else mt5.symbol_info_tick(symbol).bid
-    
-    deviation = 20
-    request = {
-        "action": mt5.TRADE_ACTION_DEAL,
-        "symbol": symbol,
-        "volume": volume,
-        "type": order_type,
-        "price": price,
-        "deviation": deviation,
-        "magic": magic,
-        "comment": "Wedge Webhook Execution",
-        "type_time": mt5.ORDER_TIME_GTC,
-        "type_filling": mt5.ORDER_FILLING_IOC,
-    }
-
-    # Send transaction
-    result = mt5.order_send(request)
-    mt5.shutdown()
+    try:
+        order_type = mt5.ORDER_TYPE_BUY if action == "buy" else mt5.ORDER_TYPE_SELL
+        tick = mt5.symbol_info_tick(symbol)
+        if tick is None:
+            raise RuntimeError("MT5 symbol tick unavailable.")
+        price = tick.ask if action == "buy" else tick.bid
+        request = {
+            "action": mt5.TRADE_ACTION_DEAL,
+            "symbol": symbol,
+            "volume": volume,
+            "type": order_type,
+            "price": price,
+            "deviation": 20,
+            "magic": magic,
+            "comment": "Wedge Webhook Execution",
+            "type_time": mt5.ORDER_TIME_GTC,
+            "type_filling": mt5.ORDER_FILLING_IOC,
+        }
+        result = mt5.order_send(request)
+        if result is None:
+            raise RuntimeError("MT5 order result unavailable.")
+    finally:
+        mt5.shutdown()
 
     if result.retcode != mt5.TRADE_RETCODE_DONE:
         raise Exception(f"order_send failed: {result.comment} (code: {result.retcode})")

@@ -1,9 +1,14 @@
 import os
+import hmac
+import logging
 import httpx
-from fastapi import FastAPI, HTTPException, Security, Depends
+from fastapi import FastAPI, HTTPException, Depends
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.security.api_key import APIKeyHeader
-from pydantic import BaseModel
-from typing import Optional
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from typing import Literal
+from starlette.concurrency import run_in_threadpool
 
 # Import executors
 from mt5_executor import execute_mt5_order
@@ -15,18 +20,30 @@ app = FastAPI(
     version="1.0.0"
 )
 
-API_KEY = os.getenv("WEDGE_API_KEY", "default-secure-wedge-key")
+API_KEY = os.getenv("WEDGE_API_KEY", "")
 API_KEY_NAME = "X-Wedge-Key"
 api_key_header = APIKeyHeader(name=API_KEY_NAME, auto_error=False)
+logger = logging.getLogger(__name__)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_payload(request, exc: RequestValidationError):
+    # Do not echo arbitrary request values or non-finite numbers in error responses.
+    return JSONResponse(status_code=422, content={"detail": [
+        {"loc": error["loc"], "msg": error["msg"], "type": error["type"]}
+        for error in exc.errors()
+    ]})
 
 DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "")
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
-async def get_api_key(header_key: str = Depends(api_key_header)):
-    if header_key == API_KEY:
+async def get_api_key(header_key: str | None = Depends(api_key_header)):
+    if not API_KEY.strip() or API_KEY == "default-secure-wedge-key":
+        raise HTTPException(status_code=503, detail="Webhook authentication is not configured.")
+    if header_key and hmac.compare_digest(header_key.encode("utf-8"), API_KEY.encode("utf-8")):
         return header_key
-    raise HTTPException(status_code=403, detail="Invalid X-Wedge-Key signature.")
+    raise HTTPException(status_code=403, detail="Invalid X-Wedge-Key.")
 
 async def send_notification(title: str, message: str, success: bool = True):
     # 1. Discord Alerts
@@ -41,9 +58,10 @@ async def send_notification(title: str, message: str, success: bool = True):
         }
         try:
             async with httpx.AsyncClient() as client:
-                await client.post(DISCORD_WEBHOOK_URL, json=payload)
+                response = await client.post(DISCORD_WEBHOOK_URL, json=payload)
+                response.raise_for_status()
         except Exception as e:
-            print(f"Failed to send Discord alert: {e}")
+            logger.warning("Discord notification failed (%s)", type(e).__name__)
 
     # 2. Telegram Alerts
     if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
@@ -52,57 +70,77 @@ async def send_notification(title: str, message: str, success: bool = True):
         url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
         try:
             async with httpx.AsyncClient() as client:
-                await client.post(url, json={
+                response = await client.post(url, json={
                     "chat_id": TELEGRAM_CHAT_ID,
                     "text": text,
                     "parse_mode": "Markdown"
                 })
+                response.raise_for_status()
         except Exception as e:
-            print(f"Failed to send Telegram alert: {e}")
+            logger.warning("Telegram notification failed (%s)", type(e).__name__)
 
 class AlertPayload(BaseModel):
-    engine: str  # "mt5" or "solana"
-    symbol: str  # e.g., "EURUSD" or token mint address
-    action: str  # "buy" or "sell"
-    volume: float  # e.g., 0.1 lots or swap amount
-    slippage: Optional[float] = 1.0  # Optional slippage percentage
-    magic_number: Optional[int] = 123456  # Trade identifier
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    engine: Literal["mt5", "solana"]
+    symbol: str = Field(min_length=1, max_length=128)
+    action: Literal["buy", "sell"]
+    volume: float = Field(gt=0, allow_inf_nan=False, strict=True)
+    slippage: float = Field(default=1.0, ge=0, le=100, allow_inf_nan=False, strict=True)
+    magic_number: int = Field(default=123456, ge=0, le=2**63 - 1, strict=True)
+
+    @model_validator(mode="after")
+    def validate_solana_amount(self):
+        if self.engine == "solana":
+            if not self.volume.is_integer() or self.volume > 2**53 - 1:
+                raise ValueError("Solana volume must be a positive, safely representable integer in raw input units.")
+            if not 32 <= len(self.symbol) <= 44 or any(
+                char not in "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+                for char in self.symbol
+            ):
+                raise ValueError("Solana symbol must be a base58 mint address.")
+        return self
 
 @app.post("/webhook", dependencies=[Depends(get_api_key)])
 async def handle_alert(payload: AlertPayload):
-    print(f"Received alert signal: {payload}")
-    
     if payload.engine == "mt5":
         try:
-            result = execute_mt5_order(
+            result = await run_in_threadpool(
+                execute_mt5_order,
                 symbol=payload.symbol,
                 action=payload.action,
                 volume=payload.volume,
                 magic=payload.magic_number
             )
             msg = f"**Platform**: MetaTrader 5\n**Symbol**: {payload.symbol}\n**Action**: {payload.action.upper()}\n**Volume**: {payload.volume}\n**Ticket**: {result.get('ticket', 'N/A')}"
-            await send_notification("Trade Executed Successfully", msg, success=True)
-            return {"status": "success", "platform": "MT5", "details": result}
+            status = "simulated" if result.get("mock") else "success"
+            title = "Trade Simulated" if status == "simulated" else "Trade Executed Successfully"
+            await send_notification(title, msg, success=True)
+            return {"status": status, "platform": "MT5", "details": result}
         except Exception as e:
-            msg = f"**Platform**: MetaTrader 5\n**Symbol**: {payload.symbol}\n**Action**: {payload.action.upper()}\n**Volume**: {payload.volume}\n**Error**: {str(e)}"
+            logger.warning("MT5 execution failed (%s)", type(e).__name__)
+            msg = "MetaTrader 5 execution failed; inspect local diagnostics."
             await send_notification("Trade Execution Failed", msg, success=False)
-            raise HTTPException(status_code=500, detail=f"MT5 execution failed: {str(e)}")
+            raise HTTPException(status_code=500, detail="MT5 execution failed.") from None
             
     elif payload.engine == "solana":
         try:
             result = await execute_solana_swap(
                 token_address=payload.symbol,
                 action=payload.action,
-                amount=payload.volume,
+                amount=int(payload.volume),
                 slippage=payload.slippage
             )
             msg = f"**Platform**: Solana DEX\n**Token**: {payload.symbol}\n**Action**: {payload.action.upper()}\n**Amount**: {payload.volume}\n**Tx Signature**: {result.get('tx_signature', 'N/A')}"
-            await send_notification("Trade Executed Successfully", msg, success=True)
-            return {"status": "success", "platform": "Solana", "details": result}
+            status = "simulated" if result.get("mock") else "quote_only"
+            title = "Trade Simulated" if status == "simulated" else "Quote Retrieved (No Trade Executed)"
+            await send_notification(title, msg, success=True)
+            return {"status": status, "platform": "Solana", "details": result}
         except Exception as e:
-            msg = f"**Platform**: Solana DEX\n**Token**: {payload.symbol}\n**Action**: {payload.action.upper()}\n**Amount**: {payload.volume}\n**Error**: {str(e)}"
-            await send_notification("Trade Execution Failed", msg, success=False)
-            raise HTTPException(status_code=500, detail=f"Solana execution failed: {str(e)}")
+            logger.warning("Solana request failed (%s)", type(e).__name__)
+            msg = "Solana request failed; inspect local diagnostics."
+            await send_notification("Solana Request Failed", msg, success=False)
+            raise HTTPException(status_code=500, detail="Solana request failed.") from None
             
     else:
         raise HTTPException(status_code=400, detail="Invalid engine specified. Choose 'mt5' or 'solana'.")
