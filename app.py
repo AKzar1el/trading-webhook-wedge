@@ -2,7 +2,7 @@ import os
 import hmac
 import logging
 import httpx
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Depends
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Depends, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security.api_key import APIKeyHeader
@@ -45,9 +45,12 @@ DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "")
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
-async def get_api_key(header_key: str | None = Depends(api_key_header)):
+async def get_api_key(request: Request, header_key: str | None = Depends(api_key_header)):
     if not API_KEY.strip() or API_KEY == "default-secure-wedge-key":
         raise HTTPException(status_code=503, detail="Webhook authentication is not configured.")
+    # Reject ambiguous credentials instead of relying on the first header value.
+    if len(request.headers.getlist(API_KEY_NAME)) != 1:
+        raise HTTPException(status_code=403, detail="Invalid X-Wedge-Key.")
     if header_key and hmac.compare_digest(header_key.encode("utf-8"), API_KEY.encode("utf-8")):
         return header_key
     raise HTTPException(status_code=403, detail="Invalid X-Wedge-Key.")

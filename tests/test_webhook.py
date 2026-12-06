@@ -54,6 +54,23 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual(self.client.post("/webhook", json=MT5_PAYLOAD, headers=headers).status_code, 403)
             executor.assert_not_called()
 
+    def test_duplicate_authentication_headers_do_not_dispatch(self):
+        cases = (
+            [("X-Wedge-Key", "unit-test-only"), ("X-Wedge-Key", "wrong")],
+            [("X-Wedge-Key", "wrong"), ("x-wedge-key", "unit-test-only")],
+            [("X-Wedge-Key", "unit-test-only"), ("x-wedge-key", "unit-test-only")],
+        )
+        with patch.object(webhook, "execute_mt5_order", return_value={"mock": True}) as mt5, patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock, return_value={"mock": True}) as solana:
+            for payload in (MT5_PAYLOAD, SOLANA_PAYLOAD):
+                for headers in cases:
+                    with self.subTest(engine=payload["engine"], headers=headers):
+                        response = self.client.post("/webhook", json=payload, headers=headers)
+                        self.assertEqual(response.status_code, 403, response.text)
+                        self.assertEqual(response.json(), {"detail": "Invalid X-Wedge-Key."})
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            self.notification.assert_not_awaited()
+
     def test_invalid_payloads_do_not_dispatch(self):
         invalid = [
             {"engine": "unknown"}, {"action": "hold"}, {"action": "BUY"},

@@ -65,7 +65,7 @@ In your TradingView Alert settings, configure the alert:
       "volume": 0.1
     }
     ```
-3.  **HTTP Headers**: The request must include `X-Wedge-Key` with your configured secret. If the sender cannot set custom headers, use a trusted relay; do not put the key in the URL or alert body.
+3.  **HTTP Headers**: The request must include exactly one `X-Wedge-Key` header with your configured secret. Repeated authentication headers are rejected with HTTP 403, even if their values match. If the sender cannot set custom headers, use a trusted relay; do not put the key in the URL or alert body.
 
 For Solana, `volume` is a positive integer in raw units of the **input** token (wrapped SOL for buys, the specified mint for sells), limited to safely representable integers. The mint must be a base58-encoded 32-byte address; this checks its format, not whether the mint exists on-chain. For MT5, it is a positive lot size. Only `buy` and `sell` are accepted.
 
