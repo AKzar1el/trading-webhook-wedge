@@ -137,6 +137,24 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 422, response.text)
                 executor.assert_not_called()
 
+    def test_mt5_control_characters_never_reach_executor(self):
+        with patch.object(webhook, "execute_mt5_order", return_value={"mock": True}) as executor:
+            for char in ("\x00", "\n", "\r", "\t", "\x7f", "\x85", "\ud800"):
+                with self.subTest(char=repr(char)):
+                    body = json.dumps({**MT5_PAYLOAD, "symbol": "EURUSD" + char + "private-suffix"})
+                    response = self.client.post("/webhook", content=body, headers={**self.headers, "Content-Type": "application/json"})
+                    self.assertEqual(response.status_code, 422, response.text)
+                    self.assertNotIn("private-suffix", response.text)
+            executor.assert_not_called()
+            self.notification.assert_not_awaited()
+
+    def test_mt5_broker_symbol_suffixes_remain_supported(self):
+        for symbol in ("EURUSD.a", "US30-DEC", "GOLD#", "Index 100"):
+            with self.subTest(symbol=symbol):
+                response = self.client.post("/webhook", json={**MT5_PAYLOAD, "symbol": symbol}, headers=self.headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["details"]["symbol"], symbol)
+
     def test_unknown_fields_are_redacted_without_hiding_known_field_errors(self):
         payload = {
             **MT5_PAYLOAD, "volume": 0,
@@ -475,6 +493,18 @@ class MT5ExecutorTests(unittest.TestCase):
     def test_invalid_action_is_not_converted_to_sell(self):
         with self.assertRaises(ValueError):
             mt5_executor.execute_mt5_order("EURUSD", "hold", 0.1)
+
+    def test_invalid_symbols_never_initialize_terminal_or_simulate(self):
+        terminal = Mock()
+        with patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
+            for enabled in ("0", "1"):
+                with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": enabled}):
+                    for symbol in (None, "", " ", "x" * 129, "EURUSD\x00.a", "EURUSD\n.a", "EURUSD\ud800"):
+                        with self.subTest(enabled=enabled, symbol=repr(symbol)):
+                            with self.assertRaisesRegex(ValueError, "Invalid MT5 symbol"):
+                                mt5_executor.execute_mt5_order(symbol, "buy", 0.1)
+            terminal.initialize.assert_not_called()
+            terminal.order_send.assert_not_called()
 
     def test_live_opt_in_without_library_fails(self):
         with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", False):

@@ -13,7 +13,7 @@ from typing import Literal
 from starlette.concurrency import run_in_threadpool
 
 # Import executors
-from mt5_executor import MT5ExecutionUnknown, execute_mt5_order
+from mt5_executor import MT5ExecutionUnknown, execute_mt5_order, is_valid_mt5_symbol
 from solana_executor import execute_solana_swap, is_valid_mint_address, is_valid_raw_amount
 
 app = FastAPI(
@@ -160,6 +160,8 @@ class AlertPayload(BaseModel):
                 raise ValueError("Solana volume must be a positive, safely representable integer in raw input units.")
             if not is_valid_mint_address(self.symbol):
                 raise ValueError("Solana symbol must be a base58-encoded 32-byte mint address.")
+        elif not is_valid_mt5_symbol(self.symbol):
+            raise ValueError("MT5 symbol must not contain control characters or invalid Unicode.")
         return self
 
 @app.post("/webhook", dependencies=[Depends(get_api_key), Depends(validate_raw_json)])

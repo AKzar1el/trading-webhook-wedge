@@ -73,6 +73,8 @@ Response status is `simulated` for a dry run, `quote_only` for a Solana quote, `
 
 Validation errors identify known fields but do not echo submitted values or unknown field names. Multiple unknown fields produce one body-level `extra_forbidden` error.
 
+MT5 symbols containing embedded control characters (including NUL and line breaks) or invalid Unicode are rejected before terminal access. Ordinary broker-specific suffixes and punctuation remain supported. The executor also rejects malformed symbols when called directly, including in simulation mode.
+
 JSON object member names must be unique, even when repeated names have identical values or use different escape sequences. Duplicate members anywhere in the body return HTTP 422 with a body-level `duplicate_json_key` error, without dispatching an adapter or exposing the submitted names or values.
 
 Solana amounts must also be exact integers in the original JSON, before floating-point conversion. Fractional values that would round to an integer are rejected with HTTP 422 and a `solana_raw_amount` error on `volume`. Integer-valued decimal and exponent notation remain supported within the safe range.

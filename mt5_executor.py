@@ -3,6 +3,7 @@ import os
 import math
 import logging
 import json
+import unicodedata
 from threading import Lock
 
 # Safe import of MetaTrader5 since it is Windows-only
@@ -42,12 +43,24 @@ def _positive_finite_number(value):
         return False
 
 
+def is_valid_mt5_symbol(symbol: object) -> bool:
+    """Reject malformed identifiers before passing them to the native terminal API."""
+    return (
+        isinstance(symbol, str)
+        and 1 <= len(symbol) <= 128
+        and bool(symbol.strip())
+        and all(unicodedata.category(char) not in ("Cc", "Cs") for char in symbol)
+    )
+
+
 def execute_mt5_order(symbol: str, action: str, volume: float, magic: int = 123456):
     """
     Connects to the MT5 terminal and places a market order.
     """
     if action not in ("buy", "sell") or not math.isfinite(volume) or volume <= 0:
         raise ValueError("Invalid MT5 action or volume.")
+    if not is_valid_mt5_symbol(symbol):
+        raise ValueError("Invalid MT5 symbol.")
 
     if os.getenv("WEDGE_ENABLE_LIVE_MT5", "") != "1":
         return {
