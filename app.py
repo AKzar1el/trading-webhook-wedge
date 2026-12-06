@@ -2,7 +2,7 @@ import os
 import hmac
 import logging
 import httpx
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Depends
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security.api_key import APIKeyHeader
@@ -115,7 +115,7 @@ class AlertPayload(BaseModel):
         return self
 
 @app.post("/webhook", dependencies=[Depends(get_api_key)])
-async def handle_alert(payload: AlertPayload):
+async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks):
     if payload.engine == "mt5":
         try:
             result = await run_in_threadpool(
@@ -137,19 +137,19 @@ async def handle_alert(payload: AlertPayload):
                 )
             else:
                 status, title = "success", "Trade Executed Successfully"
-            await notify_safely(title, msg, success=status != "partially_executed")
+            background_tasks.add_task(notify_safely, title, msg, success=status != "partially_executed")
             return {"status": status, "platform": "MT5", "details": result}
         except MT5ExecutionUnknown:
             logger.warning("MT5 order outcome unknown after submission; reconciliation required.")
             msg = "MetaTrader 5 order outcome is unknown. Check the terminal or broker before submitting another order."
-            await notify_safely("Trade Outcome Unknown (Review Required)", msg, success=False)
+            background_tasks.add_task(notify_safely, "Trade Outcome Unknown (Review Required)", msg, success=False)
             # Acknowledging an ambiguous submission prevents HTTP-error-driven retries.
             return {"status": "execution_unknown", "platform": "MT5", "details": {"message": msg}}
         except Exception as e:
             logger.warning("MT5 execution failed (%s)", type(e).__name__)
             msg = "MetaTrader 5 execution failed; inspect local diagnostics."
-            await notify_safely("Trade Execution Failed", msg, success=False)
-            raise HTTPException(status_code=500, detail="MT5 execution failed.") from None
+            background_tasks.add_task(notify_safely, "Trade Execution Failed", msg, success=False)
+            return JSONResponse(status_code=500, content={"detail": "MT5 execution failed."}, background=background_tasks)
             
     elif payload.engine == "solana":
         try:
@@ -162,13 +162,13 @@ async def handle_alert(payload: AlertPayload):
             msg = f"Platform: Solana DEX\nToken: {payload.symbol}\nAction: {payload.action.upper()}\nAmount: {payload.volume}\nTx Signature: {result.get('tx_signature', 'N/A')}"
             status = "simulated" if result.get("mock") else "quote_only"
             title = "Trade Simulated" if status == "simulated" else "Quote Retrieved (No Trade Executed)"
-            await notify_safely(title, msg, success=True)
+            background_tasks.add_task(notify_safely, title, msg, success=True)
             return {"status": status, "platform": "Solana", "details": result}
         except Exception as e:
             logger.warning("Solana request failed (%s)", type(e).__name__)
             msg = "Solana request failed; inspect local diagnostics."
-            await notify_safely("Solana Request Failed", msg, success=False)
-            raise HTTPException(status_code=500, detail="Solana request failed.") from None
+            background_tasks.add_task(notify_safely, "Solana Request Failed", msg, success=False)
+            return JSONResponse(status_code=500, content={"detail": "Solana request failed."}, background=background_tasks)
             
     else:
         raise HTTPException(status_code=400, detail="Invalid engine specified. Choose 'mt5' or 'solana'.")

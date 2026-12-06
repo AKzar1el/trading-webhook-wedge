@@ -73,7 +73,7 @@ Response status is `simulated` for a dry run, `quote_only` for a Solana quote, `
 
 Validation errors identify known fields but do not echo submitted values or unknown field names. Multiple unknown fields produce one body-level `extra_forbidden` error.
 
-Discord and Telegram notifications are best-effort: a delivery failure is logged without changing the execution outcome or retrying the order. Discord mentions are disabled, and Telegram alerts use plain text so symbols do not interfere with message parsing.
+Discord and Telegram notifications are best-effort and run after the HTTP response is sent, so a slow notification service does not delay the webhook acknowledgement. A delivery failure is logged without changing the execution outcome or retrying the order. Notifications are not durably queued and can be lost if the process stops. Discord mentions are disabled, and Telegram alerts use plain text so symbols do not interfere with message parsing.
 
 MT5 validates the selected tick price (ask for a buy, bid for a sell) before submitting an order. Missing, non-numeric, non-finite, zero, or negative prices cause a pre-submission failure. MT5 terminal shutdown failures are logged separately and do not replace a confirmed order result or the original execution error. Inspect local diagnostics if shutdown fails; do not assume an order was rejected solely because cleanup failed.
 

@@ -304,6 +304,43 @@ class WebhookTests(unittest.TestCase):
                 terminal.shutdown.assert_called_once()
 
 
+class ResponseOrderingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_response_body_precedes_best_effort_notification(self):
+        cases = (
+            (MT5_PAYLOAD, {"mock": True}, 200, "simulated"),
+            (MT5_PAYLOAD, mt5_executor.MT5ExecutionUnknown(), 200, "execution_unknown"),
+            (MT5_PAYLOAD, RuntimeError(), 500, None),
+            (SOLANA_PAYLOAD, {"mock": True}, 200, "simulated"),
+            (SOLANA_PAYLOAD, RuntimeError(), 500, None),
+        )
+        for payload, outcome, status_code, status in cases:
+            with self.subTest(engine=payload["engine"], status=status):
+                events = []
+
+                async def capture_app(scope, receive, send):
+                    async def capture_send(message):
+                        if message["type"] == "http.response.body" and not message.get("more_body", False):
+                            events.append("response")
+                        await send(message)
+
+                    await webhook.app(scope, receive, capture_send)
+
+                async def notify(*args, **kwargs):
+                    events.append("notification")
+                    raise RuntimeError("delivery unavailable")
+
+                options = {"side_effect": outcome} if isinstance(outcome, Exception) else {"return_value": outcome}
+                executor = "execute_mt5_order" if payload["engine"] == "mt5" else "execute_solana_swap"
+                with patch.object(webhook, "API_KEY", "unit-test-only"), patch.object(webhook, executor, **options) as execute, patch.object(webhook, "send_notification", side_effect=notify):
+                    async with webhook.httpx.AsyncClient(transport=webhook.httpx.ASGITransport(app=capture_app), base_url="http://test") as client:
+                        response = await client.post("/webhook", json=payload, headers={"X-Wedge-Key": "unit-test-only"})
+                self.assertEqual(response.status_code, status_code, response.text)
+                if status is not None:
+                    self.assertEqual(response.json()["status"], status)
+                execute.assert_called_once()
+                self.assertEqual(events, ["response", "notification"])
+
+
 class NotificationTests(unittest.IsolatedAsyncioTestCase):
     async def test_notifications_disable_mentions_and_use_plain_telegram_text(self):
         client = AsyncMock()
