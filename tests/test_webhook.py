@@ -330,6 +330,25 @@ class MT5ExecutorTests(unittest.TestCase):
         terminal.shutdown.assert_called_once()
         terminal.order_send.assert_not_called()
 
+    def test_invalid_side_specific_tick_price_never_submits_order(self):
+        invalid_prices = (None, float("nan"), float("inf"), -float("inf"), 0, -1.0, True, "1.1")
+        for action, field in (("buy", "ask"), ("sell", "bid")):
+            for price in invalid_prices + ("missing",):
+                with self.subTest(action=action, price=price):
+                    terminal = Mock()
+                    terminal.initialize.return_value = True
+                    tick = {"ask": 1.1, "bid": 1.0}
+                    if price == "missing":
+                        del tick[field]
+                    else:
+                        tick[field] = price
+                    terminal.symbol_info_tick.return_value = SimpleNamespace(**tick)
+                    with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
+                        with self.assertRaisesRegex(RuntimeError, "MT5 symbol tick price invalid"):
+                            mt5_executor.execute_mt5_order("EURUSD", action, 0.1)
+                    terminal.order_send.assert_not_called()
+                    terminal.shutdown.assert_called_once()
+
     def test_missing_order_result_shuts_down(self):
         terminal = Mock()
         terminal.initialize.return_value = True

@@ -53,7 +53,9 @@ def _execute_live_order(symbol, action, volume, magic):
         tick = mt5.symbol_info_tick(symbol)
         if tick is None:
             raise RuntimeError("MT5 symbol tick unavailable.")
-        price = tick.ask if action == "buy" else tick.bid
+        price = getattr(tick, "ask" if action == "buy" else "bid", None)
+        if type(price) not in (int, float) or not math.isfinite(price) or price <= 0:
+            raise RuntimeError("MT5 symbol tick price invalid.")
         request = {
             "action": mt5.TRADE_ACTION_DEAL,
             "symbol": symbol,
