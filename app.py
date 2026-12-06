@@ -12,7 +12,7 @@ from starlette.concurrency import run_in_threadpool
 
 # Import executors
 from mt5_executor import execute_mt5_order
-from solana_executor import execute_solana_swap
+from solana_executor import execute_solana_swap, is_valid_mint_address
 
 app = FastAPI(
     title="Trading Webhook Wedge",
@@ -103,11 +103,8 @@ class AlertPayload(BaseModel):
         if self.engine == "solana":
             if not self.volume.is_integer() or self.volume > 2**53 - 1:
                 raise ValueError("Solana volume must be a positive, safely representable integer in raw input units.")
-            if not 32 <= len(self.symbol) <= 44 or any(
-                char not in "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
-                for char in self.symbol
-            ):
-                raise ValueError("Solana symbol must be a base58 mint address.")
+            if not is_valid_mint_address(self.symbol):
+                raise ValueError("Solana symbol must be a base58-encoded 32-byte mint address.")
         return self
 
 @app.post("/webhook", dependencies=[Depends(get_api_key)])

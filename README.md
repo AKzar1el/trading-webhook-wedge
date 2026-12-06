@@ -67,7 +67,7 @@ In your TradingView Alert settings, configure the alert:
     ```
 3.  **HTTP Headers**: The request must include `X-Wedge-Key` with your configured secret. If the sender cannot set custom headers, use a trusted relay; do not put the key in the URL or alert body.
 
-For Solana, `volume` is a positive integer in raw units of the **input** token (wrapped SOL for buys, the specified mint for sells), limited to safely representable integers. For MT5, it is a positive lot size. Only `buy` and `sell` are accepted.
+For Solana, `volume` is a positive integer in raw units of the **input** token (wrapped SOL for buys, the specified mint for sells), limited to safely representable integers. The mint must be a base58-encoded 32-byte address; this checks its format, not whether the mint exists on-chain. For MT5, it is a positive lot size. Only `buy` and `sell` are accepted.
 
 Response status is `simulated` for a dry run, `quote_only` for a Solana quote, or `success` for a reported MT5 execution. No simulated response contains a fake transaction signature or order ticket. Invalid payloads return 422, invalid keys return 403, and missing authentication configuration returns 503.
 

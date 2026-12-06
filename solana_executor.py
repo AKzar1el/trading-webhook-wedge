@@ -2,6 +2,26 @@ import os
 import math
 import httpx
 
+BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def is_valid_mint_address(address: str) -> bool:
+    """Check that a base58 address decodes to exactly 32 bytes."""
+    if not isinstance(address, str) or not 32 <= len(address) <= 44:
+        return False
+
+    value = 0
+    for char in address:
+        digit = BASE58_ALPHABET.find(char)
+        if digit < 0:
+            return False
+        value = value * 58 + digit
+
+    # Each leading '1' encodes a zero byte, not part of the numeric value.
+    leading_zeroes = len(address) - len(address.lstrip("1"))
+    return leading_zeroes + (value.bit_length() + 7) // 8 == 32
+
+
 async def execute_solana_swap(token_address: str, action: str, amount: float, slippage: float = 1.0):
     """
     Simulates a swap or retrieves a quote. Never signs or sends transactions.
@@ -10,6 +30,8 @@ async def execute_solana_swap(token_address: str, action: str, amount: float, sl
         raise ValueError("Invalid Solana action or raw input amount.")
     if not math.isfinite(slippage) or not 0 <= slippage <= 100:
         raise ValueError("Invalid slippage percentage.")
+    if not is_valid_mint_address(token_address):
+        raise ValueError("Solana mint must be a base58-encoded 32-byte address.")
     # WSOL address (wrapped SOL)
     WSOL_MINT = "So11111111111111111111111111111111111111112"
     

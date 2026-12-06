@@ -81,11 +81,21 @@ class WebhookTests(unittest.TestCase):
 
     def test_invalid_solana_raw_units_and_mints_do_not_dispatch(self):
         with patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as executor:
-            for changes in ({"volume": 0.5}, {"volume": 2**53}, {"symbol": "not-a-mint"}):
+            for changes in (
+                {"volume": 0.5}, {"volume": 2**53}, {"symbol": "not-a-mint"},
+                {"symbol": "2" * 32}, {"symbol": "1" * 33}, {"symbol": "z" * 44},
+            ):
                 with self.subTest(changes=changes):
                     response = self.client.post("/webhook", json={**SOLANA_PAYLOAD, **changes}, headers=self.headers)
                     self.assertEqual(response.status_code, 422, response.text)
             executor.assert_not_called()
+
+    def test_solana_mint_with_leading_zero_bytes_is_valid(self):
+        response = self.client.post(
+            "/webhook", json={**SOLANA_PAYLOAD, "symbol": "1" * 31 + "2"}, headers=self.headers
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["status"], "simulated")
 
     def test_mt5_default_does_not_send_orders_even_if_installed(self):
         terminal = Mock()
@@ -199,6 +209,17 @@ class MT5ExecutorTests(unittest.TestCase):
 
 
 class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_invalid_mints_never_reach_network_or_simulation(self):
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", side_effect=AssertionError("Unexpected network client")) as network:
+            for mint in ("2" * 32, "1" * 33, "z" * 44, "0" * 32):
+                with self.subTest(mint=mint), self.assertRaises(ValueError):
+                    await solana_executor.execute_solana_swap(mint, "buy", 1)
+            network.assert_not_called()
+
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "0"}):
+            with self.assertRaises(ValueError):
+                await solana_executor.execute_solana_swap("2" * 32, "sell", 1)
+
     async def test_invalid_action_never_reaches_network(self):
         with patch.object(solana_executor.httpx, "AsyncClient") as network:
             with self.assertRaises(ValueError):
