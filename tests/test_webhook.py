@@ -188,6 +188,46 @@ class WebhookTests(unittest.TestCase):
         terminal.shutdown.assert_called_once()
         self.assertEqual(self.notification.await_args.args[0], "Trade Executed Successfully")
 
+    def test_partial_mt5_fill_is_not_reported_as_retryable_failure(self):
+        terminal = Mock()
+        terminal.initialize.return_value = True
+        terminal.symbol_info_tick.return_value = SimpleNamespace(ask=1.1, bid=1.0)
+        terminal.TRADE_RETCODE_DONE = 10009
+        terminal.TRADE_RETCODE_DONE_PARTIAL = 10010
+        terminal.order_send.return_value = SimpleNamespace(
+            retcode=10010, order=456, volume=0.04, price=1.1, comment="partial"
+        )
+        with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
+            response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual(result["status"], "partially_executed")
+        self.assertEqual(result["details"]["ticket"], 456)
+        self.assertEqual(result["details"]["volume"], 0.04)
+        self.assertEqual(result["details"]["requested_volume"], 0.1)
+        self.assertIs(result["details"]["partial"], True)
+        self.assertEqual(self.notification.await_args.args[0], "Trade Partially Executed (Review Required)")
+        self.assertIn("Filled volume: 0.04", self.notification.await_args.args[1])
+        self.assertIn("Requested volume: 0.1", self.notification.await_args.args[1])
+        self.assertFalse(self.notification.await_args.kwargs["success"])
+        terminal.order_send.assert_called_once()
+        terminal.shutdown.assert_called_once()
+
+    def test_rejected_mt5_order_still_fails_without_retry(self):
+        terminal = Mock()
+        terminal.initialize.return_value = True
+        terminal.symbol_info_tick.return_value = SimpleNamespace(ask=1.1, bid=1.0)
+        terminal.TRADE_RETCODE_DONE = 10009
+        terminal.TRADE_RETCODE_DONE_PARTIAL = 10010
+        terminal.order_send.return_value = SimpleNamespace(retcode=10006, comment="broker rejected")
+        with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
+            response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.json(), {"detail": "MT5 execution failed."})
+        self.assertNotIn("broker rejected", response.text)
+        terminal.order_send.assert_called_once()
+        terminal.shutdown.assert_called_once()
+
 
 class NotificationTests(unittest.IsolatedAsyncioTestCase):
     async def test_notifications_disable_mentions_and_use_plain_telegram_text(self):

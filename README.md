@@ -69,7 +69,7 @@ In your TradingView Alert settings, configure the alert:
 
 For Solana, `volume` is a positive integer in raw units of the **input** token (wrapped SOL for buys, the specified mint for sells), limited to safely representable integers. The mint must be a base58-encoded 32-byte address; this checks its format, not whether the mint exists on-chain. For MT5, it is a positive lot size. Only `buy` and `sell` are accepted.
 
-Response status is `simulated` for a dry run, `quote_only` for a Solana quote, or `success` for a reported MT5 execution. No simulated response contains a fake transaction signature or order ticket. Invalid payloads return 422, invalid keys return 403, and missing authentication configuration returns 503.
+Response status is `simulated` for a dry run, `quote_only` for a Solana quote, `success` for a reported full MT5 execution, or `partially_executed` for an MT5 partial fill. A partial fill returns HTTP 200 with the filled and requested volumes and order ticket; it must not be automatically retried as a rejected order. Review the actual fill before submitting another order. No simulated response contains a fake transaction signature or order ticket. Invalid payloads return 422, invalid keys return 403, and missing authentication configuration returns 503.
 
 Validation errors identify known fields but do not echo submitted values or unknown field names. Multiple unknown fields produce one body-level `extra_forbidden` error.
 

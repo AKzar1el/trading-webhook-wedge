@@ -126,9 +126,18 @@ async def handle_alert(payload: AlertPayload):
                 magic=payload.magic_number
             )
             msg = f"Platform: MetaTrader 5\nSymbol: {payload.symbol}\nAction: {payload.action.upper()}\nVolume: {payload.volume}\nTicket: {result.get('ticket', 'N/A')}"
-            status = "simulated" if result.get("mock") else "success"
-            title = "Trade Simulated" if status == "simulated" else "Trade Executed Successfully"
-            await notify_safely(title, msg, success=True)
+            if result.get("mock"):
+                status, title = "simulated", "Trade Simulated"
+            elif result.get("partial"):
+                status, title = "partially_executed", "Trade Partially Executed (Review Required)"
+                msg = (
+                    f"Platform: MetaTrader 5\nSymbol: {payload.symbol}\nAction: {payload.action.upper()}"
+                    f"\nRequested volume: {payload.volume}\nFilled volume: {result['volume']}"
+                    f"\nTicket: {result.get('ticket', 'N/A')}\nReview the fill before submitting another order."
+                )
+            else:
+                status, title = "success", "Trade Executed Successfully"
+            await notify_safely(title, msg, success=status != "partially_executed")
             return {"status": status, "platform": "MT5", "details": result}
         except Exception as e:
             logger.warning("MT5 execution failed (%s)", type(e).__name__)

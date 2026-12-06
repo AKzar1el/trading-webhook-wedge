@@ -71,13 +71,18 @@ def _execute_live_order(symbol, action, volume, magic):
         except Exception as exc:
             logger.warning("MT5 terminal shutdown failed (%s)", type(exc).__name__)
 
-    if result.retcode != mt5.TRADE_RETCODE_DONE:
+    partial = result.retcode == mt5.TRADE_RETCODE_DONE_PARTIAL
+    if result.retcode != mt5.TRADE_RETCODE_DONE and not partial:
         raise Exception(f"order_send failed: {result.comment} (code: {result.retcode})")
 
-    return {
+    details = {
         "ticket": result.order,
         "volume": result.volume,
         "price": result.price,
         "retcode": result.retcode,
         "comment": result.comment
     }
+    if partial:
+        # A partial fill is an execution, not a rejection eligible for retry.
+        details.update(partial=True, requested_volume=volume)
+    return details
