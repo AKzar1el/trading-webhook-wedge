@@ -1,4 +1,5 @@
 import os
+import json
 from decimal import Decimal
 import httpx
 
@@ -31,6 +32,34 @@ def is_valid_mint_address(address: str) -> bool:
     # Each leading '1' encodes a zero byte, not part of the numeric value.
     leading_zeroes = len(address) - len(address.lstrip("1"))
     return leading_zeroes + (value.bit_length() + 7) // 8 == 32
+
+
+def _validate_quote(quote, input_mint, output_mint, amount, slippage_bps):
+    # HTTP success alone does not establish that a quote matches this request.
+    if (
+        not isinstance(quote, dict)
+        or "error" in quote
+        or quote.get("inputMint") != input_mint
+        or quote.get("outputMint") != output_mint
+        or quote.get("inAmount") != str(amount)
+        or quote.get("swapMode") != "ExactIn"
+        or type(quote.get("slippageBps")) is not int
+        or quote["slippageBps"] != slippage_bps
+    ):
+        raise RuntimeError("Solana quote does not match the requested swap.")
+    output = quote.get("outAmount")
+    if (
+        not isinstance(output, str)
+        or not 1 <= len(output) <= 20
+        or not output.isascii()
+        or not output.isdecimal()
+        or not 0 < int(output) <= 2**64 - 1
+    ):
+        raise RuntimeError("Solana quote has an invalid output amount.")
+    try:
+        json.dumps(quote, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (ValueError, TypeError, OverflowError, RecursionError) as exc:
+        raise RuntimeError("Solana quote cannot be rendered as valid JSON.") from exc
 
 
 async def execute_solana_swap(token_address: str, action: str, amount: float, slippage: int | float | Decimal = 1.0):
@@ -67,18 +96,21 @@ async def execute_solana_swap(token_address: str, action: str, amount: float, sl
     # For SOL, decimals is 9. For USDC, it is 6.
     # This is a basic illustration.
     quote_url = "https://quote-api.jup.ag/v6/quote"
+    # Integer division avoids rounding a long decimal up before truncation.
+    slippage_bps = int(Decimal(str(slippage)) // Decimal("0.01"))
     
     async with httpx.AsyncClient() as client:
         quote_response = await client.get(quote_url, params={
             "inputMint": input_mint,
             "outputMint": output_mint,
             "amount": amount,
-            # Integer division avoids rounding a long decimal up before truncation.
-            "slippageBps": int(Decimal(str(slippage)) // Decimal("0.01")),
+            "swapMode": "ExactIn",
+            "slippageBps": slippage_bps,
         })
         quote_response.raise_for_status()
             
         quote_data = quote_response.json()
+        _validate_quote(quote_data, input_mint, output_mint, amount, slippage_bps)
         
         return {
             "quote": quote_data,
