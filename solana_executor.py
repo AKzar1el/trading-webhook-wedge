@@ -7,6 +7,7 @@ import httpx
 BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 MAX_SAFE_RAW_AMOUNT = 2**53 - 1
 QUOTE_TIMEOUT_SECONDS = 5.0
+MAX_QUOTE_BODY_BYTES = 256 * 1024
 
 
 def is_valid_raw_amount(amount: object) -> bool:
@@ -74,9 +75,17 @@ def _validate_quote(quote, input_mint, output_mint, amount, slippage_bps):
 
 async def _fetch_quote(url, params):
     async with httpx.AsyncClient() as client:
-        response = await client.get(url, params=params)
-        response.raise_for_status()
-        return response.json(object_pairs_hook=_unique_quote_object)
+        async with client.stream("GET", url, params=params, headers={"Accept-Encoding": "identity"}) as response:
+            response.raise_for_status()
+            # Do not decompress untrusted data before enforcing the body limit.
+            if response.headers.get("content-encoding", "").strip().lower() not in ("", "identity"):
+                raise RuntimeError("Solana quote has unsupported content encoding.")
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                if len(chunk) > MAX_QUOTE_BODY_BYTES - len(body):
+                    raise RuntimeError("Solana quote exceeds the response body limit.")
+                body.extend(chunk)
+            return json.loads(body, object_pairs_hook=_unique_quote_object)
 
 
 async def execute_solana_swap(token_address: str, action: str, amount: float, slippage: int | float | Decimal = 1.0):

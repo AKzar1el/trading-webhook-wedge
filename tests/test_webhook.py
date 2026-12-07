@@ -23,16 +23,39 @@ SOLANA_PAYLOAD = {
 }
 
 
-def quote_for_request(client):
-    params = client.get.await_args.kwargs["params"]
+def quote_for_request(request):
+    params = request.url.params
     return {
         "inputMint": params["inputMint"],
         "outputMint": params["outputMint"],
         "inAmount": str(params["amount"]),
         "outAmount": "123",
         "swapMode": "ExactIn",
-        "slippageBps": params["slippageBps"],
+        "slippageBps": int(params["slippageBps"]),
     }
+
+
+def mock_quote_client(handler):
+    # Use the real HTTPX streaming path while keeping all requests offline.
+    real_client = httpx.AsyncClient
+    return patch.object(solana_executor.httpx, "AsyncClient", side_effect=lambda: real_client(
+        transport=httpx.MockTransport(handler)
+    ))
+
+
+class QuoteBodyStream(httpx.AsyncByteStream):
+    def __init__(self, chunks):
+        self.chunks = chunks
+        self.read_count = 0
+        self.closed = False
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            self.read_count += 1
+            yield chunk
+
+    async def aclose(self):
+        self.closed = True
 
 
 class WebhookTests(unittest.TestCase):
@@ -344,19 +367,14 @@ class WebhookTests(unittest.TestCase):
             self.notification.assert_not_awaited()
 
     def test_solana_raw_slippage_reaches_quote_without_rounding_up(self):
-        response = Mock()
-        client = AsyncMock()
-        client.get.return_value = response
-        response.json.side_effect = lambda **kwargs: quote_for_request(client)
-        context = AsyncMock()
-        context.__aenter__.return_value = client
+        handler = Mock(side_effect=lambda request: httpx.Response(200, json=quote_for_request(request)))
         cases = (
             ("0.009999999999999999999999999999999999", 0),
             ("0.289999999999999999999999999999999999", 28),
             ("99.99999999999999999999999999999999999", 9999),
             ("2.9e-1", 29), ("1e-1000", 0), ("100", 10000),
         )
-        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", return_value=context):
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
             for value, expected in cases:
                 with self.subTest(value=value):
                     body = json.dumps(SOLANA_PAYLOAD)[:-1] + ',"slippage":' + value + "}"
@@ -366,8 +384,8 @@ class WebhookTests(unittest.TestCase):
                     )
                     self.assertEqual(result.status_code, 200, result.text)
                     self.assertEqual(result.json()["status"], "quote_only")
-                    self.assertEqual(client.get.await_args.kwargs["params"]["slippageBps"], expected)
-            client.post.assert_not_awaited()
+                    self.assertEqual(int(handler.call_args.args[0].url.params["slippageBps"]), expected)
+            self.assertTrue(all(call.args[0].method == "GET" for call in handler.call_args_list))
 
     def test_solana_mint_with_leading_zero_bytes_is_valid(self):
         response = self.client.post(
@@ -405,24 +423,18 @@ class WebhookTests(unittest.TestCase):
             self.assertEqual(self.notification.await_args.args[0], "Quote Retrieved (No Trade Executed)")
 
     def test_invalid_upstream_quote_is_not_reported_as_success(self):
-        response = Mock()
-        response.json.return_value = {"error": "synthetic-private-diagnostic"}
-        client = AsyncMock()
-        client.get.return_value = response
-        context = AsyncMock()
-        context.__aenter__.return_value = client
-        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", return_value=context):
+        handler = Mock(side_effect=lambda request: httpx.Response(200, json={"error": "synthetic-private-diagnostic"}))
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
             result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
         self.assertEqual(result.status_code, 500, result.text)
         self.assertEqual(result.json(), {"detail": "Solana request failed."})
         self.assertEqual(self.notification.await_args.args[0], "Solana Request Failed")
         self.assertNotIn("synthetic-private-diagnostic", str(self.notification.await_args))
-        client.post.assert_not_awaited()
+        handler.assert_called_once()
+        self.assertEqual(handler.call_args.args[0].method, "GET")
 
     def test_upstream_quote_rejects_duplicate_json_members(self):
-        client = AsyncMock()
-        context = AsyncMock()
-        context.__aenter__.return_value = client
+        handler = Mock()
         quote = {
             "inputMint": "So11111111111111111111111111111111111111112",
             "outputMint": SOLANA_PAYLOAD["symbol"],
@@ -438,47 +450,101 @@ class WebhookTests(unittest.TestCase):
             body[:-1] + r',"out\u0041mount":"123"}',
             body[:-1] + ',"routePlan":[{"swapInfo":{"label":"a","label":"b"}}]}',
         )
-        request = httpx.Request("GET", "https://example.invalid/quote")
-        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", return_value=context):
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
             for invalid in invalid_bodies:
                 with self.subTest(body=invalid):
-                    client.get.return_value = httpx.Response(200, content=invalid.encode(), request=request)
+                    handler.return_value = httpx.Response(200, content=invalid.encode())
                     result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
                     self.assertEqual(result.status_code, 500, result.text)
                     self.assertEqual(result.json(), {"detail": "Solana request failed."})
                     self.assertEqual(self.notification.await_args.args[0], "Solana Request Failed")
-            client.get.return_value = httpx.Response(200, content=body.encode(), request=request)
+            handler.return_value = httpx.Response(200, content=body.encode())
             result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
             self.assertEqual(result.status_code, 200, result.text)
             self.assertEqual(result.json()["details"]["quote"], quote)
-            client.post.assert_not_awaited()
+            self.assertTrue(all(call.args[0].method == "GET" for call in handler.call_args_list))
 
     def test_slow_upstream_quote_is_cancelled_and_reported_as_failure(self):
-        client = AsyncMock()
-        context = AsyncMock()
-        context.__aenter__.return_value = client
         cancelled = Mock()
 
-        async def slow_get(*args, **kwargs):
+        async def slow_get(request):
             try:
                 await asyncio.sleep(0.25)
             except asyncio.CancelledError:
                 cancelled()
                 raise
-            response = Mock()
-            response.json.return_value = quote_for_request(client)
-            return response
+            return httpx.Response(200, json=quote_for_request(request))
 
-        client.get.side_effect = slow_get
-        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", return_value=context), patch.object(solana_executor, "QUOTE_TIMEOUT_SECONDS", 0.05):
+        handler = AsyncMock(side_effect=slow_get)
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler), patch.object(solana_executor, "QUOTE_TIMEOUT_SECONDS", 0.05):
             result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
         self.assertEqual(result.status_code, 500, result.text)
         self.assertEqual(result.json(), {"detail": "Solana request failed."})
         self.assertEqual(self.notification.await_args.args[0], "Solana Request Failed")
         cancelled.assert_called_once()
-        context.__aexit__.assert_awaited_once()
-        client.get.assert_awaited_once()
-        client.post.assert_not_awaited()
+        handler.assert_awaited_once()
+        self.assertEqual(handler.call_args.args[0].method, "GET")
+
+    def test_oversized_quote_stream_is_closed_before_remaining_bytes_are_read(self):
+        stream = QuoteBodyStream([b" " * (128 * 1024), b" " * (128 * 1024 + 1), b"unread"])
+        handler = Mock(return_value=httpx.Response(200, stream=stream))
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+            result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+        self.assertEqual(result.status_code, 500, result.text)
+        self.assertEqual(result.json(), {"detail": "Solana request failed."})
+        self.assertEqual(stream.read_count, 2)
+        self.assertTrue(stream.closed)
+        self.assertFalse(self.notification.await_args.kwargs["success"])
+
+    def test_quote_at_response_size_limit_remains_valid(self):
+        def handler(request):
+            body = json.dumps(quote_for_request(request)).encode()
+            return httpx.Response(200, stream=QuoteBodyStream([body, b" " * (256 * 1024 - len(body))]))
+
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+            result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["status"], "quote_only")
+
+    def test_encoded_quote_is_rejected_without_reading_body(self):
+        stream = QuoteBodyStream([b"unread"])
+        handler = Mock(return_value=httpx.Response(200, headers={"Content-Encoding": "gzip"}, stream=stream))
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+            result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+        self.assertEqual(result.status_code, 500, result.text)
+        self.assertEqual(stream.read_count, 0)
+        self.assertTrue(stream.closed)
+        self.assertEqual(handler.call_args.args[0].headers["Accept-Encoding"], "identity")
+
+    def test_upstream_http_error_closes_stream_without_reading_body(self):
+        stream = QuoteBodyStream([b"private upstream error"])
+        handler = Mock(return_value=httpx.Response(503, stream=stream))
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+            result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+        self.assertEqual(result.status_code, 500)
+        self.assertEqual(result.json(), {"detail": "Solana request failed."})
+        self.assertEqual(stream.read_count, 0)
+        self.assertTrue(stream.closed)
+
+    def test_stalled_quote_body_is_cancelled_and_closed(self):
+        cancelled = Mock()
+
+        class StalledStream(QuoteBodyStream):
+            async def __aiter__(self):
+                yield b"{"
+                try:
+                    await asyncio.Future()
+                finally:
+                    cancelled()
+
+        stream = StalledStream([])
+        handler = Mock(return_value=httpx.Response(200, stream=stream))
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler), patch.object(solana_executor, "QUOTE_TIMEOUT_SECONDS", 0.1):
+            result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+        self.assertEqual(result.status_code, 500)
+        self.assertEqual(result.json(), {"detail": "Solana request failed."})
+        cancelled.assert_called_once()
+        self.assertTrue(stream.closed)
 
     def test_executor_failure_is_redacted(self):
         with patch.object(webhook, "execute_mt5_order", side_effect=RuntimeError("secret diagnostic")):
@@ -879,21 +945,16 @@ class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
             network.assert_not_called()
 
     async def test_quote_slippage_basis_points_preserve_decimal_precision(self):
-        response = Mock()
-        client = AsyncMock()
-        client.get.return_value = response
-        response.json.side_effect = lambda **kwargs: quote_for_request(client)
-        context = AsyncMock()
-        context.__aenter__.return_value = client
+        handler = Mock(side_effect=lambda request: httpx.Response(200, json=quote_for_request(request)))
         cases = ((0, 0), (0.009, 0), (0.01, 1), (0.29, 29), (0.57, 57),
                  (1.13, 113), (1.139, 113), (2.01, 201), (99.999, 9999), (100, 10000),
                  (Decimal("0.289999999999999999999999999999999999"), 28))
-        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", return_value=context):
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
             for slippage, expected in cases:
                 with self.subTest(slippage=slippage):
                     await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "buy", 1, slippage)
-                    self.assertEqual(client.get.await_args.kwargs["params"]["slippageBps"], expected)
-            client.post.assert_not_awaited()
+                    self.assertEqual(int(handler.call_args.args[0].url.params["slippageBps"]), expected)
+            self.assertTrue(all(call.args[0].method == "GET" for call in handler.call_args_list))
 
     async def test_invalid_raw_amounts_are_rejected_at_executor_boundary(self):
         invalid = (True, False, "1", None, 0, -1, 0.5, 2**53, 10**400, float("nan"), float("inf"))
@@ -930,27 +991,17 @@ class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
             network.assert_not_called()
 
     async def test_opt_in_quote_only_performs_read_only_request(self):
-        response = Mock()
-        client = AsyncMock()
-        client.get.return_value = response
-        response.json.side_effect = lambda **kwargs: quote_for_request(client)
-        context = AsyncMock()
-        context.__aenter__.return_value = client
-        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", return_value=context):
+        handler = Mock(side_effect=lambda request: httpx.Response(200, json=quote_for_request(request)))
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
             result = await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "buy", 100)
         self.assertEqual(result["status"], "quote_only")
         self.assertNotIn("tx_signature", result)
-        client.get.assert_awaited_once()
-        self.assertEqual(client.get.await_args.kwargs["params"]["amount"], 100)
-        client.post.assert_not_awaited()
-        response.raise_for_status.assert_called_once()
+        handler.assert_called_once()
+        self.assertEqual(handler.call_args.args[0].method, "GET")
+        self.assertEqual(handler.call_args.args[0].url.params["amount"], "100")
 
     async def test_quote_response_must_match_requested_swap(self):
-        response = Mock()
-        client = AsyncMock()
-        client.get.return_value = response
-        context = AsyncMock()
-        context.__aenter__.return_value = client
+        handler = Mock()
         cases = (
             {"inputMint": "wrong"}, {"outputMint": "wrong"},
             {"inAmount": "101"}, {"inAmount": 100},
@@ -961,22 +1012,22 @@ class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
             {"error": "not a quote"}, {"unexpected": float("nan")},
             {"unexpected": "\ud800"},
         )
-        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", return_value=context):
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
             for changes in cases:
                 with self.subTest(changes=list(changes)), self.assertRaises(RuntimeError):
-                    response.json.side_effect = lambda **kwargs: {**quote_for_request(client), **changes}
+                    handler.side_effect = lambda request: httpx.Response(200, content=json.dumps({**quote_for_request(request), **changes}).encode())
                     await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "buy", 100)
             for invalid in (None, [], {}, "not a quote"):
                 with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
-                    response.json.side_effect = None
-                    response.json.return_value = invalid
+                    handler.side_effect = None
+                    handler.return_value = httpx.Response(200, content=json.dumps(invalid).encode())
                     await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "buy", 100)
-            response.json.side_effect = lambda **kwargs: {**quote_for_request(client), "outAmount": str(2**64 - 1)}
+            handler.side_effect = lambda request: httpx.Response(200, json={**quote_for_request(request), "outAmount": str(2**64 - 1)})
             result = await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "sell", 100)
             self.assertEqual(result["status"], "quote_only")
             self.assertEqual(result["quote"]["inputMint"], SOLANA_PAYLOAD["symbol"])
             self.assertEqual(result["quote"]["outAmount"], str(2**64 - 1))
-            client.post.assert_not_awaited()
+            self.assertTrue(all(call.args[0].method == "GET" for call in handler.call_args_list))
 
 
 if __name__ == "__main__":
