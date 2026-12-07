@@ -91,7 +91,7 @@ If MT5's order submission call raises an exception, returns no result, returns m
 
 MT5 fill responses must be consistent with the requested volume: a full fill must match it exactly, a partial fill must be smaller, and the reported execution price must be positive. Inconsistent results return `execution_unknown` (HTTP 200), not a success or a retryable failure. Even small discrepancies require reconciliation rather than an assumed fill.
 
-Broker result fields must also be representable as finite numbers and valid UTF-8 JSON. Oversized numeric values or malformed text that cannot be rendered safely require reconciliation instead of returning a retryable HTTP error after submission.
+Broker result fields must also be readable and representable as finite numbers and valid UTF-8 JSON. Exceptions while reading the broker's result, oversized numeric values, or malformed text that cannot be rendered safely require reconciliation instead of returning a retryable HTTP error after submission.
 
 ## Development tests
 

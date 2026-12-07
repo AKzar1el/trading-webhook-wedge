@@ -3,7 +3,7 @@ import os
 import unittest
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -427,6 +427,32 @@ class WebhookTests(unittest.TestCase):
                 terminal.order_send.assert_called_once()
                 terminal.shutdown.assert_called_once()
 
+
+    def test_unreadable_mt5_result_fields_require_reconciliation(self):
+        confirmed = {"retcode": 10009, "order": 123, "volume": 0.1, "price": 1.1, "comment": "done"}
+        for field in confirmed:
+            with self.subTest(field=field):
+                terminal = Mock()
+                terminal.initialize.return_value = True
+                terminal.symbol_info_tick.return_value = SimpleNamespace(ask=1.1, bid=1.0)
+                terminal.TRADE_RETCODE_DONE = 10009
+                terminal.TRADE_RETCODE_DONE_PARTIAL = 10010
+                result = Mock(**confirmed)
+                setattr(type(result), field, PropertyMock(side_effect=RuntimeError("private broker diagnostic")))
+                terminal.order_send.return_value = result
+                self.notification.reset_mock()
+                with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
+                    with self.assertLogs(level="WARNING") as logs:
+                        response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["status"], "execution_unknown")
+                self.assertNotIn("ticket", response.json()["details"])
+                self.assertNotIn("private broker diagnostic", response.text)
+                self.assertNotIn("private broker diagnostic", "\n".join(logs.output))
+                self.notification.assert_awaited_once()
+                self.assertFalse(self.notification.await_args.kwargs["success"])
+                terminal.order_send.assert_called_once()
+                terminal.shutdown.assert_called_once()
 
     def test_malformed_mt5_results_require_reconciliation(self):
         confirmed = {"retcode": 10009, "order": 123, "volume": 0.1, "price": 1.1, "comment": "done"}

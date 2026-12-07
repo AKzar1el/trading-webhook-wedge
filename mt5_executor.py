@@ -35,6 +35,14 @@ class MT5ExecutionUnknown(RuntimeError):
     """Submission was attempted, but no order outcome could be confirmed."""
 
 
+def _read_order_result_field(result, field):
+    # Native result access can fail after submission; this is not a rejection.
+    try:
+        return getattr(result, field, None)
+    except Exception as exc:
+        raise MT5ExecutionUnknown("MT5 returned unreadable execution details after submission.") from exc
+
+
 def _positive_finite_number(value):
     if type(value) not in (int, float):
         return False
@@ -119,7 +127,7 @@ def _execute_live_order(symbol, action, volume, magic):
         except Exception as exc:
             logger.warning("MT5 terminal shutdown failed (%s)", type(exc).__name__)
 
-    retcode = getattr(result, "retcode", None)
+    retcode = _read_order_result_field(result, "retcode")
     if type(retcode) is not int:
         raise MT5ExecutionUnknown("MT5 returned an invalid order outcome after submission.")
     partial = retcode == mt5.TRADE_RETCODE_DONE_PARTIAL
@@ -129,10 +137,10 @@ def _execute_live_order(symbol, action, volume, magic):
         raise MT5ExecutionUnknown("MT5 order outcome is not confirmed; reconciliation required.")
 
     # Incomplete or non-serializable execution data must not trigger a retry.
-    ticket = getattr(result, "order", None)
-    filled_volume = getattr(result, "volume", None)
-    price = getattr(result, "price", None)
-    comment = getattr(result, "comment", None)
+    ticket = _read_order_result_field(result, "order")
+    filled_volume = _read_order_result_field(result, "volume")
+    price = _read_order_result_field(result, "price")
+    comment = _read_order_result_field(result, "comment")
     if (
         type(ticket) is not int or ticket < 0
         or not _positive_finite_number(filled_volume)
