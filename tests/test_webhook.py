@@ -207,6 +207,38 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual(self.client.post("/webhook", json=MT5_PAYLOAD, headers=headers).status_code, 403)
             executor.assert_not_called()
 
+    def test_unauthorized_webhooks_are_rejected_without_reading_body(self):
+        cases = (
+            ("unit-test-only", [], 403),
+            ("unit-test-only", [(b"x-wedge-key", b"wrong")], 403),
+            ("unit-test-only", [(b"x-wedge-key", b"unit-test-only")] * 2, 403),
+            ("", [(b"x-wedge-key", b"unit-test-only")], 503),
+        )
+        for path, root_path in (("/webhook", ""), ("/edge/webhook", "/edge"), ("/webhook/", "")):
+            for key, headers, status in cases:
+                with self.subTest(path=path, status=status, headers=headers), patch.object(webhook, "API_KEY", key):
+                    downstream = AsyncMock()
+                    middleware = webhook.WebhookBodyLimitMiddleware(downstream)
+                    receive = AsyncMock(return_value={"type": "http.request", "body": b"{"})
+                    send = AsyncMock()
+                    asyncio.run(middleware({
+                        "type": "http", "method": "POST", "path": path,
+                        "root_path": root_path, "headers": headers,
+                    }, receive, send))
+                    receive.assert_not_awaited()
+                    downstream.assert_not_awaited()
+                    self.assertEqual(send.await_args_list[0].args[0]["status"], status)
+
+    def test_authentication_precedes_malformed_or_oversized_body(self):
+        for body in (b"{", b"x" * (webhook.MAX_WEBHOOK_BODY_BYTES + 1)):
+            with self.subTest(size=len(body)):
+                response = self.client.post("/webhook", content=body, headers={"Content-Type": "application/json"})
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(response.json(), {"detail": "Invalid X-Wedge-Key."})
+        response = self.client.post("/webhook", content=b"{", headers={**self.headers, "Content-Type": "application/json"})
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(self.client.post("/not-a-webhook", json={}).status_code, 404)
+
     def test_duplicate_authentication_headers_do_not_dispatch(self):
         cases = (
             [("X-Wedge-Key", "unit-test-only"), ("X-Wedge-Key", "wrong")],

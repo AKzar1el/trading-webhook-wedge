@@ -13,6 +13,7 @@ from fastapi.security.api_key import APIKeyHeader
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Literal
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 # Import executors
@@ -50,6 +51,18 @@ class WebhookBodyLimitMiddleware:
         if scope["type"] != "http" or scope["method"] != "POST":
             await self.app(scope, receive, send)
             return
+
+        # Reject unauthenticated webhook uploads before consuming any body bytes.
+        path = scope.get("path", "")
+        root_path = scope.get("root_path", "")
+        if root_path and path.startswith(root_path + "/"):
+            path = path[len(root_path):]
+        if path in ("/webhook", "/webhook/"):
+            try:
+                _require_api_key(Headers(scope=scope).getlist(API_KEY_NAME))
+            except HTTPException as exc:
+                await JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})(scope, receive, send)
+                return
 
         try:
             # One deadline for the entire body, not a fresh timeout per chunk.
@@ -123,15 +136,21 @@ class _NotificationHTTPLogFilter(logging.Filter):
 
 logging.getLogger("httpx").addFilter(_NotificationHTTPLogFilter())
 
-async def get_api_key(request: Request, header_key: str | None = Depends(api_key_header)):
+def _require_api_key(header_values: list[str]) -> str:
     if not API_KEY.strip() or API_KEY == "default-secure-wedge-key":
         raise HTTPException(status_code=503, detail="Webhook authentication is not configured.")
     # Reject ambiguous credentials instead of relying on the first header value.
-    if len(request.headers.getlist(API_KEY_NAME)) != 1:
+    if len(header_values) != 1:
         raise HTTPException(status_code=403, detail="Invalid X-Wedge-Key.")
+    header_key = header_values[0]
     if header_key and hmac.compare_digest(header_key.encode("utf-8"), API_KEY.encode("utf-8")):
         return header_key
     raise HTTPException(status_code=403, detail="Invalid X-Wedge-Key.")
+
+
+async def get_api_key(request: Request, header_key: str | None = Depends(api_key_header)):
+    # Keep route-level authentication and the OpenAPI security scheme as defense in depth.
+    return _require_api_key(request.headers.getlist(API_KEY_NAME))
 
 
 class _DuplicateJSONMember(ValueError):
