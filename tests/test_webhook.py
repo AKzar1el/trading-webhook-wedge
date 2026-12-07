@@ -56,6 +56,58 @@ class WebhookTests(unittest.TestCase):
     def test_health_is_available_without_key(self):
         self.assertEqual(self.client.get("/health").json(), {"status": "online"})
 
+    def test_oversized_webhook_body_is_rejected_before_dispatch(self):
+        body = json.dumps(MT5_PAYLOAD).encode() + b" " * (16 * 1024)
+        with patch.object(webhook, "execute_mt5_order") as executor:
+            response = self.client.post(
+                "/webhook", content=body,
+                headers={**self.headers, "Content-Type": "application/json"},
+            )
+            self.assertEqual(response.status_code, 413)
+            self.assertEqual(response.json(), {"detail": "Webhook body exceeds 16384 bytes."})
+            executor.assert_not_called()
+            self.notification.assert_not_awaited()
+
+    def test_webhook_body_at_limit_remains_valid(self):
+        body = json.dumps(MT5_PAYLOAD).encode()
+        body += b" " * (16 * 1024 - len(body))
+        response = self.client.post(
+            "/webhook", content=body,
+            headers={**self.headers, "Content-Type": "application/json"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "simulated")
+
+    def test_streamed_oversized_body_stops_at_limit_without_content_length(self):
+        downstream = AsyncMock()
+        middleware = webhook.WebhookBodyLimitMiddleware(downstream)
+        receive = AsyncMock(side_effect=[
+            {"type": "http.request", "body": b"a" * 8192, "more_body": True},
+            {"type": "http.request", "body": b"b" * 8193, "more_body": True},
+            {"type": "http.request", "body": b"remaining", "more_body": False},
+        ])
+        send = AsyncMock()
+        asyncio.run(middleware({"type": "http", "method": "POST", "headers": []}, receive, send))
+        self.assertEqual(receive.await_count, 2)
+        downstream.assert_not_awaited()
+        self.assertEqual(send.await_args_list[0].args[0]["status"], 413)
+
+    def test_streamed_valid_body_reaches_downstream_unchanged(self):
+        async def downstream(scope, receive, send):
+            self.assertEqual(await receive(), {
+                "type": "http.request", "body": b"abcdef", "more_body": False,
+            })
+            self.assertEqual(await receive(), {"type": "http.disconnect"})
+
+        middleware = webhook.WebhookBodyLimitMiddleware(downstream)
+        receive = AsyncMock(side_effect=[
+            {"type": "http.request", "body": b"abc", "more_body": True},
+            {"type": "http.request", "body": b"def", "more_body": False},
+            {"type": "http.disconnect"},
+        ])
+        asyncio.run(middleware({"type": "http", "method": "POST", "headers": []}, receive, AsyncMock()))
+        self.assertEqual(receive.await_count, 3)
+
     def test_missing_or_legacy_configuration_fails_closed(self):
         for key in ("", " ", "default-secure-wedge-key"):
             with self.subTest(key=key), patch.object(webhook, "API_KEY", key):

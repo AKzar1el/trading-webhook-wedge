@@ -12,16 +12,61 @@ from fastapi.security.api_key import APIKeyHeader
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Literal
 from starlette.concurrency import run_in_threadpool
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 # Import executors
 from mt5_executor import MAX_MT5_MAGIC_NUMBER, MT5ExecutionUnknown, execute_mt5_order, is_valid_mt5_symbol
 from solana_executor import execute_solana_swap, is_valid_mint_address, is_valid_raw_amount
+
+MAX_WEBHOOK_BODY_BYTES = 16 * 1024
+
+
+class WebhookBodyLimitMiddleware:
+    """Bound POST bodies before FastAPI buffers or parses them."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope["type"] != "http" or scope["method"] != "POST":
+            await self.app(scope, receive, send)
+            return
+
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            chunk = message.get("body", b"")
+            if len(chunk) > MAX_WEBHOOK_BODY_BYTES - len(body):
+                response = JSONResponse(status_code=413, content={
+                    "detail": f"Webhook body exceeds {MAX_WEBHOOK_BODY_BYTES} bytes."
+                })
+                await response(scope, receive, send)
+                return
+            body.extend(chunk)
+            if not message.get("more_body", False):
+                break
+
+        buffered = bytes(body)
+
+        async def replay_body():
+            nonlocal buffered
+            if buffered is not None:
+                message = {"type": "http.request", "body": buffered, "more_body": False}
+                buffered = None
+                return message
+            return await receive()
+
+        await self.app(scope, replay_body, send)
+
 
 app = FastAPI(
     title="Trading Webhook Wedge",
     description="A secure webhook-to-execution bridge connecting TradingView alerts to MT5 and Solana DEX.",
     version="1.0.0"
 )
+app.add_middleware(WebhookBodyLimitMiddleware)
 
 API_KEY = os.getenv("WEDGE_API_KEY", "")
 API_KEY_NAME = "X-Wedge-Key"
