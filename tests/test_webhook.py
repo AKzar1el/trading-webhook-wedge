@@ -5,6 +5,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
+import httpx
 from fastapi.testclient import TestClient
 
 import app as webhook
@@ -252,7 +253,7 @@ class WebhookTests(unittest.TestCase):
         response = Mock()
         client = AsyncMock()
         client.get.return_value = response
-        response.json.side_effect = lambda: quote_for_request(client)
+        response.json.side_effect = lambda **kwargs: quote_for_request(client)
         context = AsyncMock()
         context.__aenter__.return_value = client
         cases = (
@@ -323,6 +324,40 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(self.notification.await_args.args[0], "Solana Request Failed")
         self.assertNotIn("synthetic-private-diagnostic", str(self.notification.await_args))
         client.post.assert_not_awaited()
+
+    def test_upstream_quote_rejects_duplicate_json_members(self):
+        client = AsyncMock()
+        context = AsyncMock()
+        context.__aenter__.return_value = client
+        quote = {
+            "inputMint": "So11111111111111111111111111111111111111112",
+            "outputMint": SOLANA_PAYLOAD["symbol"],
+            "inAmount": str(SOLANA_PAYLOAD["volume"]),
+            "outAmount": "123",
+            "swapMode": "ExactIn",
+            "slippageBps": 100,
+        }
+        body = json.dumps(quote)
+        invalid_bodies = (
+            '{"outAmount":"999",' + body[1:],
+            body[:-1] + ',"outAmount":"123"}',
+            body[:-1] + r',"out\u0041mount":"123"}',
+            body[:-1] + ',"routePlan":[{"swapInfo":{"label":"a","label":"b"}}]}',
+        )
+        request = httpx.Request("GET", "https://example.invalid/quote")
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", return_value=context):
+            for invalid in invalid_bodies:
+                with self.subTest(body=invalid):
+                    client.get.return_value = httpx.Response(200, content=invalid.encode(), request=request)
+                    result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+                    self.assertEqual(result.status_code, 500, result.text)
+                    self.assertEqual(result.json(), {"detail": "Solana request failed."})
+                    self.assertEqual(self.notification.await_args.args[0], "Solana Request Failed")
+            client.get.return_value = httpx.Response(200, content=body.encode(), request=request)
+            result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()["details"]["quote"], quote)
+            client.post.assert_not_awaited()
 
     def test_executor_failure_is_redacted(self):
         with patch.object(webhook, "execute_mt5_order", side_effect=RuntimeError("secret diagnostic")):
@@ -702,7 +737,7 @@ class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
         response = Mock()
         client = AsyncMock()
         client.get.return_value = response
-        response.json.side_effect = lambda: quote_for_request(client)
+        response.json.side_effect = lambda **kwargs: quote_for_request(client)
         context = AsyncMock()
         context.__aenter__.return_value = client
         cases = ((0, 0), (0.009, 0), (0.01, 1), (0.29, 29), (0.57, 57),
@@ -753,7 +788,7 @@ class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
         response = Mock()
         client = AsyncMock()
         client.get.return_value = response
-        response.json.side_effect = lambda: quote_for_request(client)
+        response.json.side_effect = lambda **kwargs: quote_for_request(client)
         context = AsyncMock()
         context.__aenter__.return_value = client
         with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", return_value=context):
@@ -784,14 +819,14 @@ class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", return_value=context):
             for changes in cases:
                 with self.subTest(changes=list(changes)), self.assertRaises(RuntimeError):
-                    response.json.side_effect = lambda: {**quote_for_request(client), **changes}
+                    response.json.side_effect = lambda **kwargs: {**quote_for_request(client), **changes}
                     await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "buy", 100)
             for invalid in (None, [], {}, "not a quote"):
                 with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
                     response.json.side_effect = None
                     response.json.return_value = invalid
                     await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "buy", 100)
-            response.json.side_effect = lambda: {**quote_for_request(client), "outAmount": str(2**64 - 1)}
+            response.json.side_effect = lambda **kwargs: {**quote_for_request(client), "outAmount": str(2**64 - 1)}
             result = await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "sell", 100)
             self.assertEqual(result["status"], "quote_only")
             self.assertEqual(result["quote"]["inputMint"], SOLANA_PAYLOAD["symbol"])

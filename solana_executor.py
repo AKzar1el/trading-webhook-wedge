@@ -34,6 +34,14 @@ def is_valid_mint_address(address: str) -> bool:
     return leading_zeroes + (value.bit_length() + 7) // 8 == 32
 
 
+def _unique_quote_object(pairs):
+    # Reject ambiguous JSON before the decoder can discard earlier values.
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise RuntimeError("Solana quote contains duplicate JSON members.")
+    return result
+
+
 def _validate_quote(quote, input_mint, output_mint, amount, slippage_bps):
     # HTTP success alone does not establish that a quote matches this request.
     if (
@@ -109,7 +117,7 @@ async def execute_solana_swap(token_address: str, action: str, amount: float, sl
         })
         quote_response.raise_for_status()
             
-        quote_data = quote_response.json()
+        quote_data = quote_response.json(object_pairs_hook=_unique_quote_object)
         _validate_quote(quote_data, input_mint, output_mint, amount, slippage_bps)
         
         return {
