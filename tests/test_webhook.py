@@ -340,6 +340,28 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(response.json()["details"]["symbol"], symbol)
 
+    def test_symbol_edge_control_characters_do_not_dispatch(self):
+        with patch.object(webhook, "execute_mt5_order", return_value={"mock": True}) as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock, return_value={"mock": True}) as solana:
+            for payload in (MT5_PAYLOAD, SOLANA_PAYLOAD):
+                for char in ("\n", "\r", "\t", "\x0b", "\x0c", "\x85"):
+                    for symbol in (char + payload["symbol"], payload["symbol"] + char):
+                        with self.subTest(engine=payload["engine"], symbol=repr(symbol)):
+                            response = self.client.post("/webhook", json={**payload, "symbol": symbol}, headers=self.headers)
+                            self.assertEqual(response.status_code, 422, response.text)
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            self.notification.assert_not_awaited()
+
+    def test_symbol_ordinary_space_padding_remains_supported(self):
+        for payload in (MT5_PAYLOAD, SOLANA_PAYLOAD):
+            with self.subTest(engine=payload["engine"]):
+                response = self.client.post("/webhook", json={**payload, "symbol": " " + payload["symbol"] + " "}, headers=self.headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                details = response.json()["details"]
+                field = "symbol" if payload["engine"] == "mt5" else "output_mint"
+                self.assertEqual(details[field], payload["symbol"])
+
     def test_unknown_fields_are_redacted_without_hiding_known_field_errors(self):
         payload = {
             **MT5_PAYLOAD, "volume": 0,

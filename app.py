@@ -10,14 +10,14 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Depends, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security.api_key import APIKeyHeader
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import Literal
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 # Import executors
-from mt5_executor import MAX_MT5_MAGIC_NUMBER, MT5ExecutionUnknown, execute_mt5_order, is_valid_mt5_symbol
+from mt5_executor import MAX_MT5_MAGIC_NUMBER, MT5ExecutionUnknown, execute_mt5_order, has_invalid_symbol_characters, is_valid_mt5_symbol
 from solana_executor import WSOL_MINT, execute_solana_swap, is_valid_mint_address, is_valid_raw_amount
 
 MAX_WEBHOOK_BODY_BYTES = 16 * 1024
@@ -270,6 +270,14 @@ class AlertPayload(BaseModel):
     volume: float = Field(gt=0, allow_inf_nan=False, strict=True)
     slippage: float = Field(default=1.0, ge=0, le=100, allow_inf_nan=False, strict=True)
     magic_number: int = Field(default=123456, ge=0, le=MAX_MT5_MAGIC_NUMBER, strict=True)
+
+    @field_validator("symbol", mode="before")
+    @classmethod
+    def reject_raw_symbol_controls(cls, value):
+        # Reject malformed input before Pydantic strips surrounding whitespace.
+        if isinstance(value, str) and has_invalid_symbol_characters(value):
+            raise ValueError("Symbol must not contain control characters or invalid Unicode.")
+        return value
 
     @model_validator(mode="after")
     def validate_solana_amount(self):

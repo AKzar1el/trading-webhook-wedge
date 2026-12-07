@@ -52,13 +52,17 @@ def _positive_finite_number(value):
         return False
 
 
+def has_invalid_symbol_characters(symbol: str) -> bool:
+    return any(unicodedata.category(char) in ("Cc", "Cs") for char in symbol)
+
+
 def is_valid_mt5_symbol(symbol: object) -> bool:
     """Reject malformed identifiers before passing them to the native terminal API."""
     return (
         isinstance(symbol, str)
         and 1 <= len(symbol) <= 128
         and bool(symbol.strip())
-        and all(unicodedata.category(char) not in ("Cc", "Cs") for char in symbol)
+        and not has_invalid_symbol_characters(symbol)
     )
 
 
