@@ -10,6 +10,7 @@ from threading import Lock
 MT5_AVAILABLE = False
 MT5_LOCK = Lock()
 MAX_MT5_MAGIC_NUMBER = 2**63 - 1
+BIDI_FORMAT_CONTROLS = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 logger = logging.getLogger(__name__)
 
 # Only documented rejection codes qualify as confirmed failures after submission.
@@ -53,7 +54,12 @@ def _positive_finite_number(value):
 
 
 def has_invalid_symbol_characters(symbol: str) -> bool:
-    return any(unicodedata.category(char) in ("Cc", "Cs") for char in symbol)
+    # Keep symbols on one line and prevent explicit direction changes in alerts.
+    return any(
+        unicodedata.category(char) in ("Cc", "Cs", "Zl", "Zp")
+        or char in BIDI_FORMAT_CONTROLS
+        for char in symbol
+    )
 
 
 def is_valid_mt5_symbol(symbol: object) -> bool:

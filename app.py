@@ -276,7 +276,7 @@ class AlertPayload(BaseModel):
     def reject_raw_symbol_controls(cls, value):
         # Reject malformed input before Pydantic strips surrounding whitespace.
         if isinstance(value, str) and has_invalid_symbol_characters(value):
-            raise ValueError("Symbol must not contain control characters or invalid Unicode.")
+            raise ValueError("Symbol must not contain control characters, line separators or invalid Unicode.")
         return value
 
     @model_validator(mode="after")
@@ -289,7 +289,7 @@ class AlertPayload(BaseModel):
             if self.symbol == WSOL_MINT:
                 raise ValueError("Solana swap requires a mint other than wrapped SOL.")
         elif not is_valid_mt5_symbol(self.symbol):
-            raise ValueError("MT5 symbol must not contain control characters or invalid Unicode.")
+            raise ValueError("MT5 symbol must not contain control characters, line separators or invalid Unicode.")
         return self
 
 @app.post("/webhook", dependencies=[Depends(get_api_key)])

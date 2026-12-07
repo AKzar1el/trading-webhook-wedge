@@ -22,6 +22,11 @@ SOLANA_PAYLOAD = {
     "action": "buy",
     "volume": 100000000,
 }
+UNSAFE_SYMBOL_FORMATTING = (
+    "\u2028", "\u2029", "\u061c", "\u200e", "\u200f",
+    "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",
+    "\u2066", "\u2067", "\u2068", "\u2069",
+)
 
 
 def quote_for_request(request):
@@ -334,11 +339,25 @@ class WebhookTests(unittest.TestCase):
             self.notification.assert_not_awaited()
 
     def test_mt5_broker_symbol_suffixes_remain_supported(self):
-        for symbol in ("EURUSD.a", "US30-DEC", "GOLD#", "Index 100"):
+        for symbol in ("EURUSD.a", "US30-DEC", "GOLD#", "Index 100", "EURUSD.\u6771\u4eac"):
             with self.subTest(symbol=symbol):
                 response = self.client.post("/webhook", json={**MT5_PAYLOAD, "symbol": symbol}, headers=self.headers)
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(response.json()["details"]["symbol"], symbol)
+
+    def test_unicode_line_and_bidi_controls_do_not_dispatch(self):
+        with patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:
+            for payload in (MT5_PAYLOAD, SOLANA_PAYLOAD):
+                original = payload["symbol"]
+                for char in UNSAFE_SYMBOL_FORMATTING:
+                    for symbol in (char + original, original[:3] + char + original[3:], original + char):
+                        with self.subTest(engine=payload["engine"], symbol=repr(symbol)):
+                            response = self.client.post("/webhook", json={**payload, "symbol": symbol}, headers=self.headers)
+                            self.assertEqual(response.status_code, 422, response.text)
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            self.notification.assert_not_awaited()
 
     def test_symbol_edge_control_characters_do_not_dispatch(self):
         with patch.object(webhook, "execute_mt5_order", return_value={"mock": True}) as mt5, \
@@ -1003,7 +1022,7 @@ class MT5ExecutorTests(unittest.TestCase):
         with patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
             for enabled in ("0", "1"):
                 with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": enabled}):
-                    for symbol in (None, "", " ", "x" * 129, "EURUSD\x00.a", "EURUSD\n.a", "EURUSD\ud800"):
+                    for symbol in (None, "", " ", "x" * 129, "EURUSD\x00.a", "EURUSD\n.a", "EURUSD\ud800") + tuple("EUR" + char + "USD" for char in UNSAFE_SYMBOL_FORMATTING):
                         with self.subTest(enabled=enabled, symbol=repr(symbol)):
                             with self.assertRaisesRegex(ValueError, "Invalid MT5 symbol"):
                                 mt5_executor.execute_mt5_order(symbol, "buy", 0.1)
