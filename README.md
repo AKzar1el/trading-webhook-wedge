@@ -36,6 +36,8 @@ export TELEGRAM_CHAT_ID="your-chat-id"
 
 On PowerShell, generate the key with `$env:WEDGE_API_KEY = python -c "import secrets; print(secrets.token_urlsafe(32))"`. Store the generated key securely and configure the trusted relay with the same value; reuse it across restarts rather than generating a different key each time. Never commit credentials. Missing or blank keys and the old example values `default-secure-wedge-key` and `your-super-secure-webhook-key` are rejected with HTTP 503 until replaced.
 
+Configured keys must contain only printable ASCII characters without spaces, other whitespace, or commas. This avoids header normalization and ambiguity when an intermediary combines repeated headers. Invalid configuration returns HTTP 503 before reading the webhook body. If an existing key does not meet these requirements, generate a new key and update the trusted relay before accepting webhooks again.
+
 Both adapters default to simulation. The legacy `SOLANA_PRIVATE_KEY` setting is no longer used: the Solana adapter never signs or submits a transaction. The optional `WEDGE_ENABLE_SOLANA_QUOTES=1` enables the existing experimental quote-only path (upstream availability is not guaranteed). Existing MT5 terminal execution now requires the explicit `WEDGE_ENABLE_LIVE_MT5=1` opt-in; enabling it without an available MT5 library fails instead of silently simulating. Use a demo terminal for testing.
 
 ### 3. Run the Webhook Server

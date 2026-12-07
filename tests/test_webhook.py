@@ -218,6 +218,38 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual(self.client.post("/webhook", json=MT5_PAYLOAD, headers=headers).status_code, 403)
             executor.assert_not_called()
 
+    def test_ambiguous_or_unusable_key_configuration_fails_before_body_read(self):
+        cases = (
+            "alpha,beta", "default-secure-wedge-key ", " leading-space", "internal space",
+            "tab\tkey", "newline\nkey", "control\x00key", "delete\x7fkey", "caf\u00e9",
+        )
+        for key in cases:
+            with self.subTest(key=key), patch.object(webhook, "API_KEY", key):
+                downstream = AsyncMock()
+                middleware = webhook.WebhookBodyLimitMiddleware(downstream)
+                receive = AsyncMock(return_value={"type": "http.request", "body": b"{"})
+                send = AsyncMock()
+                asyncio.run(middleware({
+                    "type": "http", "method": "POST", "path": "/webhook",
+                    "headers": [(b"x-wedge-key", key.encode("latin-1"))],
+                }, receive, send))
+                receive.assert_not_awaited()
+                downstream.assert_not_awaited()
+                self.assertEqual(send.await_args_list[0].args[0]["status"], 503)
+                self.assertEqual(json.loads(send.await_args_list[1].args[0]["body"]), {
+                    "detail": "Webhook authentication is not configured."
+                })
+
+    def test_printable_single_header_key_remains_supported(self):
+        key = "unit-test_+/.=~!"
+        with patch.object(webhook, "API_KEY", key):
+            response = self.client.post("/webhook", json=MT5_PAYLOAD, headers={"X-Wedge-Key": key})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["status"], "simulated")
+            for wrong_key in (key + ",other", key.lower() + "x"):
+                response = self.client.post("/webhook", json=MT5_PAYLOAD, headers={"X-Wedge-Key": wrong_key})
+                self.assertEqual(response.status_code, 403)
+
     def test_unauthorized_webhooks_are_rejected_without_reading_body(self):
         cases = (
             ("unit-test-only", [], 403),
