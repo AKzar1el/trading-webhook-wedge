@@ -68,6 +68,19 @@ def _validate_quote(quote, input_mint, output_mint, amount, slippage_bps):
         or not 0 < int(output) <= 2**64 - 1
     ):
         raise RuntimeError("Solana quote has an invalid output amount.")
+    # ExactIn quotes express the minimum output in raw units. Allow integer
+    # rounding down, but never a threshold weaker than the requested slippage.
+    threshold = quote.get("otherAmountThreshold")
+    output_amount = int(output)
+    minimum = output_amount * (10000 - slippage_bps) // 10000
+    if (
+        not isinstance(threshold, str)
+        or not 1 <= len(threshold) <= 20
+        or not threshold.isascii()
+        or not threshold.isdecimal()
+        or not minimum <= int(threshold) <= output_amount
+    ):
+        raise RuntimeError("Solana quote has an invalid minimum output threshold.")
     try:
         json.dumps(quote, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except (ValueError, TypeError, OverflowError, RecursionError) as exc:

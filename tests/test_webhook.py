@@ -31,13 +31,15 @@ UNSAFE_SYMBOL_FORMATTING = (
 
 def quote_for_request(request):
     params = request.url.params
+    bps = int(params["slippageBps"])
     return {
         "inputMint": params["inputMint"],
         "outputMint": params["outputMint"],
         "inAmount": str(params["amount"]),
         "outAmount": "123",
+        "otherAmountThreshold": str(123 * (10000 - bps) // 10000),
         "swapMode": "ExactIn",
-        "slippageBps": int(params["slippageBps"]),
+        "slippageBps": bps,
     }
 
 
@@ -630,6 +632,20 @@ class WebhookTests(unittest.TestCase):
         handler.assert_called_once()
         self.assertEqual(handler.call_args.args[0].method, "GET")
 
+    def test_inconsistent_quote_threshold_returns_redacted_failure(self):
+        handler = Mock(side_effect=lambda request: httpx.Response(200, json={
+            **quote_for_request(request), "otherAmountThreshold": "1",
+            "privateDiagnostic": "synthetic-private-diagnostic",
+        }))
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+            result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+        self.assertEqual(result.status_code, 500, result.text)
+        self.assertEqual(result.json(), {"detail": "Solana request failed."})
+        self.assertEqual(self.notification.await_args.args[0], "Solana Request Failed")
+        self.assertNotIn("synthetic-private-diagnostic", str(self.notification.await_args))
+        handler.assert_called_once()
+        self.assertEqual(handler.call_args.args[0].method, "GET")
+
     def test_upstream_quote_rejects_duplicate_json_members(self):
         handler = Mock()
         quote = {
@@ -637,6 +653,7 @@ class WebhookTests(unittest.TestCase):
             "outputMint": SOLANA_PAYLOAD["symbol"],
             "inAmount": str(SOLANA_PAYLOAD["volume"]),
             "outAmount": "123",
+            "otherAmountThreshold": "121",
             "swapMode": "ExactIn",
             "slippageBps": 100,
         }
@@ -1279,12 +1296,42 @@ class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
                     handler.side_effect = None
                     handler.return_value = httpx.Response(200, content=json.dumps(invalid).encode())
                     await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "buy", 100)
-            handler.side_effect = lambda request: httpx.Response(200, json={**quote_for_request(request), "outAmount": str(2**64 - 1)})
+            handler.side_effect = lambda request: httpx.Response(200, json={
+                **quote_for_request(request), "outAmount": str(2**64 - 1),
+                "otherAmountThreshold": str((2**64 - 1) * 9900 // 10000),
+            })
             result = await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "sell", 100)
             self.assertEqual(result["status"], "quote_only")
             self.assertEqual(result["quote"]["inputMint"], SOLANA_PAYLOAD["symbol"])
             self.assertEqual(result["quote"]["outAmount"], str(2**64 - 1))
             self.assertTrue(all(call.args[0].method == "GET" for call in handler.call_args_list))
+
+    async def test_quote_minimum_output_must_respect_requested_slippage(self):
+        handler = Mock()
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+            for threshold in (None, 121, "", "-1", "1.5", "\u0661", "0", "120", "124", str(2**64), "9" * 5000):
+                with self.subTest(threshold=str(threshold)[:25]), self.assertRaises(RuntimeError):
+                    handler.side_effect = lambda request: httpx.Response(200, json={
+                        **quote_for_request(request), "otherAmountThreshold": threshold,
+                    })
+                    await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "buy", 100)
+            def missing_threshold(request):
+                quote = quote_for_request(request)
+                del quote["otherAmountThreshold"]
+                return httpx.Response(200, json=quote)
+
+            handler.side_effect = missing_threshold
+            with self.assertRaises(RuntimeError):
+                await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "buy", 100)
+
+            for slippage, threshold in ((0, "123"), (1, "121"), (1, "122"), (100, "0")):
+                with self.subTest(slippage=slippage, threshold=threshold):
+                    handler.side_effect = lambda request: httpx.Response(200, json={
+                        **quote_for_request(request), "otherAmountThreshold": threshold,
+                    })
+                    result = await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "buy", 100, slippage)
+                    self.assertEqual(result["status"], "quote_only")
+                    self.assertEqual(result["quote"]["otherAmountThreshold"], threshold)
 
 
 if __name__ == "__main__":
