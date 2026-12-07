@@ -1,6 +1,7 @@
 import json
 import os
 import unittest
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -219,6 +220,47 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(response.json()["status"], "simulated")
                 self.assertEqual(response.json()["details"]["amount"], expected)
+
+    def test_solana_raw_slippage_cannot_round_out_of_range(self):
+        cases = ("-1e-1000", "100.00000000000000000001")
+        with patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock, return_value={"mock": True}) as executor:
+            for value in cases:
+                with self.subTest(value=value):
+                    body = json.dumps(SOLANA_PAYLOAD)[:-1] + ',"slippage":' + value + "}"
+                    response = self.client.post(
+                        "/webhook", content=body,
+                        headers={**self.headers, "Content-Type": "application/json"},
+                    )
+                    self.assertEqual(response.status_code, 422, response.text)
+                    self.assertEqual(response.json()["detail"][0]["type"], "solana_slippage_range")
+            executor.assert_not_awaited()
+            self.notification.assert_not_awaited()
+
+    def test_solana_raw_slippage_reaches_quote_without_rounding_up(self):
+        response = Mock()
+        response.json.return_value = {"outAmount": "123"}
+        client = AsyncMock()
+        client.get.return_value = response
+        context = AsyncMock()
+        context.__aenter__.return_value = client
+        cases = (
+            ("0.009999999999999999999999999999999999", 0),
+            ("0.289999999999999999999999999999999999", 28),
+            ("99.99999999999999999999999999999999999", 9999),
+            ("2.9e-1", 29), ("1e-1000", 0), ("100", 10000),
+        )
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", return_value=context):
+            for value, expected in cases:
+                with self.subTest(value=value):
+                    body = json.dumps(SOLANA_PAYLOAD)[:-1] + ',"slippage":' + value + "}"
+                    result = self.client.post(
+                        "/webhook", content=body,
+                        headers={**self.headers, "Content-Type": "application/json"},
+                    )
+                    self.assertEqual(result.status_code, 200, result.text)
+                    self.assertEqual(result.json()["status"], "quote_only")
+                    self.assertEqual(client.get.await_args.kwargs["params"]["slippageBps"], expected)
+            client.post.assert_not_awaited()
 
     def test_solana_mint_with_leading_zero_bytes_is_valid(self):
         response = self.client.post(
@@ -592,7 +634,9 @@ class MT5ExecutorTests(unittest.TestCase):
 
 class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_slippage_never_reaches_network_or_simulation(self):
-        invalid = (True, False, "1", None, -0.01, 100.01, 10**400, float("nan"), float("inf"))
+        invalid = (True, False, "1", None, -0.01, 100.01, 10**400, float("nan"), float("inf"),
+                   Decimal("NaN"), Decimal("sNaN"), Decimal("Infinity"), Decimal("-1e-1000"),
+                   Decimal("100.00000000000000000001"))
         with patch.object(solana_executor.httpx, "AsyncClient", side_effect=AssertionError("Unexpected network client")) as network:
             for enabled in ("0", "1"):
                 with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": enabled}):
@@ -609,7 +653,8 @@ class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
         context = AsyncMock()
         context.__aenter__.return_value = client
         cases = ((0, 0), (0.009, 0), (0.01, 1), (0.29, 29), (0.57, 57),
-                 (1.13, 113), (1.139, 113), (2.01, 201), (99.999, 9999), (100, 10000))
+                 (1.13, 113), (1.139, 113), (2.01, 201), (99.999, 9999), (100, 10000),
+                 (Decimal("0.289999999999999999999999999999999999"), 28))
         with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", return_value=context):
             for slippage, expected in cases:
                 with self.subTest(slippage=slippage):

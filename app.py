@@ -69,7 +69,7 @@ def _unique_json_object(pairs):
     return result
 
 
-async def validate_raw_json(request: Request):
+async def validate_raw_json(request: Request) -> Decimal | None:
     # FastAPI's decoded body has already lost duplicate keys and decimal precision.
     # Inspect the cached raw bytes before allowing adapter dispatch.
     body = await request.body()
@@ -98,6 +98,18 @@ async def validate_raw_json(request: Request):
                 "msg": "Solana volume must be an integer in raw input units",
                 "type": "solana_raw_amount",
             }])
+
+        slippage = raw.get("slippage")
+        if isinstance(slippage, Decimal):
+            if not 0 <= slippage <= 100:
+                raise HTTPException(status_code=422, detail=[{
+                    "loc": ["body", "slippage"],
+                    "msg": "Solana slippage must be between 0 and 100 percent",
+                    "type": "solana_slippage_range",
+                }])
+            # Preserve the original decimal instead of a rounded JSON float.
+            return slippage
+    return None
 
 
 async def send_notification(title: str, message: str, success: bool = True):
@@ -164,8 +176,9 @@ class AlertPayload(BaseModel):
             raise ValueError("MT5 symbol must not contain control characters or invalid Unicode.")
         return self
 
-@app.post("/webhook", dependencies=[Depends(get_api_key), Depends(validate_raw_json)])
-async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks):
+@app.post("/webhook", dependencies=[Depends(get_api_key)])
+async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
+                       raw_slippage: Decimal | None = Depends(validate_raw_json)):
     if payload.engine == "mt5":
         try:
             result = await run_in_threadpool(
@@ -207,7 +220,7 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks)
                 token_address=payload.symbol,
                 action=payload.action,
                 amount=int(payload.volume),
-                slippage=payload.slippage
+                slippage=raw_slippage if raw_slippage is not None else payload.slippage
             )
             msg = f"Platform: Solana DEX\nToken: {payload.symbol}\nAction: {payload.action.upper()}\nAmount: {payload.volume}\nTx Signature: {result.get('tx_signature', 'N/A')}"
             status = "simulated" if result.get("mock") else "quote_only"
