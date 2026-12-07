@@ -360,6 +360,33 @@ class WebhookTests(unittest.TestCase):
             self.assertEqual(result.json()["details"]["quote"], quote)
             client.post.assert_not_awaited()
 
+    def test_slow_upstream_quote_is_cancelled_and_reported_as_failure(self):
+        client = AsyncMock()
+        context = AsyncMock()
+        context.__aenter__.return_value = client
+        cancelled = Mock()
+
+        async def slow_get(*args, **kwargs):
+            try:
+                await asyncio.sleep(0.25)
+            except asyncio.CancelledError:
+                cancelled()
+                raise
+            response = Mock()
+            response.json.return_value = quote_for_request(client)
+            return response
+
+        client.get.side_effect = slow_get
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), patch.object(solana_executor.httpx, "AsyncClient", return_value=context), patch.object(solana_executor, "QUOTE_TIMEOUT_SECONDS", 0.05):
+            result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+        self.assertEqual(result.status_code, 500, result.text)
+        self.assertEqual(result.json(), {"detail": "Solana request failed."})
+        self.assertEqual(self.notification.await_args.args[0], "Solana Request Failed")
+        cancelled.assert_called_once()
+        context.__aexit__.assert_awaited_once()
+        client.get.assert_awaited_once()
+        client.post.assert_not_awaited()
+
     def test_executor_failure_is_redacted(self):
         with patch.object(webhook, "execute_mt5_order", side_effect=RuntimeError("secret diagnostic")):
             response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)

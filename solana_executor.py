@@ -1,3 +1,4 @@
+import asyncio
 import os
 import json
 from decimal import Decimal
@@ -5,6 +6,7 @@ import httpx
 
 BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 MAX_SAFE_RAW_AMOUNT = 2**53 - 1
+QUOTE_TIMEOUT_SECONDS = 5.0
 
 
 def is_valid_raw_amount(amount: object) -> bool:
@@ -70,6 +72,13 @@ def _validate_quote(quote, input_mint, output_mint, amount, slippage_bps):
         raise RuntimeError("Solana quote cannot be rendered as valid JSON.") from exc
 
 
+async def _fetch_quote(url, params):
+    async with httpx.AsyncClient() as client:
+        response = await client.get(url, params=params)
+        response.raise_for_status()
+        return response.json(object_pairs_hook=_unique_quote_object)
+
+
 async def execute_solana_swap(token_address: str, action: str, amount: float, slippage: int | float | Decimal = 1.0):
     """
     Simulates a swap or retrieves a quote. Never signs or sends transactions.
@@ -107,21 +116,21 @@ async def execute_solana_swap(token_address: str, action: str, amount: float, sl
     # Integer division avoids rounding a long decimal up before truncation.
     slippage_bps = int(Decimal(str(slippage)) // Decimal("0.01"))
     
-    async with httpx.AsyncClient() as client:
-        quote_response = await client.get(quote_url, params={
+    # Bound total upstream delivery time, not just individual HTTPX operations.
+    quote_data = await asyncio.wait_for(
+        _fetch_quote(quote_url, {
             "inputMint": input_mint,
             "outputMint": output_mint,
             "amount": amount,
             "swapMode": "ExactIn",
             "slippageBps": slippage_bps,
-        })
-        quote_response.raise_for_status()
-            
-        quote_data = quote_response.json(object_pairs_hook=_unique_quote_object)
-        _validate_quote(quote_data, input_mint, output_mint, amount, slippage_bps)
-        
-        return {
-            "quote": quote_data,
-            "status": "quote_only",
-            "info": "No transaction was built, signed or submitted."
-        }
+        }),
+        timeout=QUOTE_TIMEOUT_SECONDS,
+    )
+    _validate_quote(quote_data, input_mint, output_mint, amount, slippage_bps)
+
+    return {
+        "quote": quote_data,
+        "status": "quote_only",
+        "info": "No transaction was built, signed or submitted."
+    }
