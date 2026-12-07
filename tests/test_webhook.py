@@ -85,6 +85,25 @@ class WebhookTests(unittest.TestCase):
     def test_health_is_available_without_key(self):
         self.assertEqual(self.client.get("/health").json(), {"status": "online"})
 
+    def test_unrelated_post_routes_are_rejected_without_reading_body(self):
+        async def unread_body():
+            self.fail("Unrelated POST body must not be consumed")
+            yield b""
+
+        async def check_routes():
+            for root_path in ("", "/edge"):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=webhook.app, root_path=root_path),
+                    base_url="http://test",
+                ) as client:
+                    for path, expected in (("/not-a-webhook", 404), ("/health", 405)):
+                        with self.subTest(root_path=root_path, path=path):
+                            response = await client.post(root_path + path, content=unread_body())
+                            self.assertEqual(response.status_code, expected)
+
+        asyncio.run(check_routes())
+        self.notification.assert_not_awaited()
+
     def test_health_remains_available_when_worker_thread_pool_is_saturated(self):
         async def check_health():
             limiter = anyio.to_thread.current_default_thread_limiter()
@@ -136,7 +155,10 @@ class WebhookTests(unittest.TestCase):
             {"type": "http.request", "body": b"remaining", "more_body": False},
         ])
         send = AsyncMock()
-        asyncio.run(middleware({"type": "http", "method": "POST", "headers": []}, receive, send))
+        asyncio.run(middleware({
+            "type": "http", "method": "POST", "path": "/webhook",
+            "headers": [(b"x-wedge-key", b"unit-test-only")],
+        }, receive, send))
         self.assertEqual(receive.await_count, 2)
         downstream.assert_not_awaited()
         self.assertEqual(send.await_args_list[0].args[0]["status"], 413)
@@ -154,7 +176,10 @@ class WebhookTests(unittest.TestCase):
             {"type": "http.request", "body": b"def", "more_body": False},
             {"type": "http.disconnect"},
         ])
-        asyncio.run(middleware({"type": "http", "method": "POST", "headers": []}, receive, AsyncMock()))
+        asyncio.run(middleware({
+            "type": "http", "method": "POST", "path": "/webhook",
+            "headers": [(b"x-wedge-key", b"unit-test-only")],
+        }, receive, AsyncMock()))
         self.assertEqual(receive.await_count, 3)
 
     def test_slow_streamed_body_times_out_before_dispatch(self):
@@ -176,7 +201,10 @@ class WebhookTests(unittest.TestCase):
             return {"type": "http.request", "body": b"a", "more_body": chunks < 10}
 
         with patch.object(webhook, "WEBHOOK_BODY_TIMEOUT_SECONDS", 0.08, create=True):
-            asyncio.run(middleware({"type": "http", "method": "POST", "headers": []}, receive, send))
+            asyncio.run(middleware({
+                "type": "http", "method": "POST", "path": "/webhook",
+                "headers": [(b"x-wedge-key", b"unit-test-only")],
+            }, receive, send))
 
         self.assertTrue(cancelled)
         downstream.assert_not_awaited()
@@ -194,9 +222,33 @@ class WebhookTests(unittest.TestCase):
             {"type": "http.disconnect"},
         ])
         send = AsyncMock()
-        asyncio.run(middleware({"type": "http", "method": "POST", "headers": []}, receive, send))
+        asyncio.run(middleware({
+            "type": "http", "method": "POST", "path": "/webhook",
+            "headers": [(b"x-wedge-key", b"unit-test-only")],
+        }, receive, send))
         downstream.assert_not_awaited()
         send.assert_not_awaited()
+
+    def test_prefixed_webhook_keeps_authentication_and_body_limits(self):
+        async def check_routes():
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=webhook.app, root_path="/edge"),
+                base_url="http://test",
+            ) as client:
+                for path in ("/webhook", "/edge/webhook"):
+                    with self.subTest(path=path):
+                        response = await client.post(path, json=MT5_PAYLOAD)
+                        self.assertEqual(response.status_code, 403)
+                        response = await client.post(
+                            path, content=b"x" * (webhook.MAX_WEBHOOK_BODY_BYTES + 1),
+                            headers=self.headers,
+                        )
+                        self.assertEqual(response.status_code, 413)
+                        response = await client.post(path, json=MT5_PAYLOAD, headers=self.headers)
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(response.json()["status"], "simulated")
+
+        asyncio.run(check_routes())
 
     def test_missing_or_placeholder_configuration_fails_closed(self):
         for key in ("", " ", "default-secure-wedge-key", "your-super-secure-webhook-key"):

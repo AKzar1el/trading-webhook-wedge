@@ -52,17 +52,21 @@ class WebhookBodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        # Reject unauthenticated webhook uploads before consuming any body bytes.
         path = scope.get("path", "")
         root_path = scope.get("root_path", "")
         if root_path and path.startswith(root_path + "/"):
             path = path[len(root_path):]
-        if path in ("/webhook", "/webhook/"):
-            try:
-                _require_api_key(Headers(scope=scope).getlist(API_KEY_NAME))
-            except HTTPException as exc:
-                await JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})(scope, receive, send)
-                return
+        if path not in ("/webhook", "/webhook/"):
+            # Let routing reject unrelated POSTs without waiting for their bodies.
+            await self.app(scope, receive, send)
+            return
+
+        # Reject unauthenticated webhook uploads before consuming any body bytes.
+        try:
+            _require_api_key(Headers(scope=scope).getlist(API_KEY_NAME))
+        except HTTPException as exc:
+            await JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})(scope, receive, send)
+            return
 
         try:
             # One deadline for the entire body, not a fresh timeout per chunk.
