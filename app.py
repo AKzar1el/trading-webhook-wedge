@@ -3,6 +3,7 @@ import os
 import hmac
 import json
 import logging
+from contextvars import ContextVar
 from decimal import Decimal, DecimalException
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Depends, Request
@@ -110,6 +111,17 @@ DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "")
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 NOTIFICATION_TIMEOUT_SECONDS = 5.0
+_notification_http_active = ContextVar("notification_http_active", default=False)
+
+
+class _NotificationHTTPLogFilter(logging.Filter):
+    def filter(self, record):
+        # HTTPX logs full request URLs, which contain provider credentials.
+        # Suppress only notification requests, not concurrent quote traffic.
+        return not _notification_http_active.get()
+
+
+logging.getLogger("httpx").addFilter(_NotificationHTTPLogFilter())
 
 async def get_api_key(request: Request, header_key: str | None = Depends(api_key_header)):
     if not API_KEY.strip() or API_KEY == "default-secure-wedge-key":
@@ -177,10 +189,14 @@ async def validate_raw_json(request: Request) -> Decimal | None:
 
 
 async def _post_notification(url: str, payload: dict):
-    async with httpx.AsyncClient() as client:
-        # Only the HTTP status is used; do not buffer or decode provider bodies.
-        async with client.stream("POST", url, json=payload) as response:
-            response.raise_for_status()
+    token = _notification_http_active.set(True)
+    try:
+        async with httpx.AsyncClient() as client:
+            # Only the HTTP status is used; do not buffer or decode provider bodies.
+            async with client.stream("POST", url, json=payload) as response:
+                response.raise_for_status()
+    finally:
+        _notification_http_active.reset(token)
 
 
 async def send_notification(title: str, message: str, success: bool = True):

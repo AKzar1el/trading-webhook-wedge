@@ -787,6 +787,42 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
             transport=httpx.MockTransport(handler)
         ))
 
+    async def test_notification_credentials_are_not_logged_by_httpx(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def handler(request):
+            if request.url.host == "discord.example":
+                started.set()
+                await release.wait()
+                return httpx.Response(204)
+            if request.url.host == "api.telegram.org":
+                return httpx.Response(429)
+            return httpx.Response(200)
+
+        with patch.multiple(
+            webhook,
+            DISCORD_WEBHOOK_URL="https://discord.example/api/webhooks/123/dummy-discord-token",
+            TELEGRAM_BOT_TOKEN="dummy-telegram-token",
+            TELEGRAM_CHAT_ID="123",
+        ), self.mock_client(handler):
+            with self.assertLogs("httpx", level="INFO") as logs:
+                with self.assertLogs(webhook.logger, level="WARNING") as warnings:
+                    notification = asyncio.create_task(webhook.send_notification("Trade Simulated", "Test"))
+                    try:
+                        await asyncio.wait_for(started.wait(), timeout=2)
+                        async with httpx.AsyncClient() as client:
+                            await client.get("https://quotes.example/concurrent")
+                    finally:
+                        release.set()
+                        await asyncio.wait_for(notification, timeout=2)
+                    async with httpx.AsyncClient() as client:
+                        await client.get("https://quotes.example/after")
+        self.assertEqual(len(logs.output), 2)
+        self.assertIn("https://quotes.example/concurrent", logs.output[0])
+        self.assertIn("https://quotes.example/after", logs.output[1])
+        self.assertIn("Telegram notification failed (HTTPStatusError)", "\n".join(warnings.output))
+
     async def test_notification_responses_are_closed_without_reading_bodies(self):
         for status in (200, 204, 302, 429, 500):
             with self.subTest(status=status):
