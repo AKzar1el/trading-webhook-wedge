@@ -24,15 +24,17 @@ pip install -r requirements.txt
 ```
 
 ### 2. Configure Environment Variables
-Set a unique, randomly generated API key. Never commit credentials:
+Set a unique, randomly generated API key. For first-time setup on Bash:
 ```bash
-export WEDGE_API_KEY="your-super-secure-webhook-key"
+export WEDGE_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 
 # Optional Discord/Telegram notifications (leave empty to disable)
 export DISCORD_WEBHOOK_URL="https://discord.com/api/webhooks/..."
 export TELEGRAM_BOT_TOKEN="your-telegram-bot-token"
 export TELEGRAM_CHAT_ID="your-chat-id"
 ```
+
+On PowerShell, generate the key with `$env:WEDGE_API_KEY = python -c "import secrets; print(secrets.token_urlsafe(32))"`. Store the generated key securely and configure the trusted relay with the same value; reuse it across restarts rather than generating a different key each time. Never commit credentials. Missing or blank keys and the old example values `default-secure-wedge-key` and `your-super-secure-webhook-key` are rejected with HTTP 503 until replaced.
 
 Both adapters default to simulation. The legacy `SOLANA_PRIVATE_KEY` setting is no longer used: the Solana adapter never signs or submits a transaction. The optional `WEDGE_ENABLE_SOLANA_QUOTES=1` enables the existing experimental quote-only path (upstream availability is not guaranteed). Existing MT5 terminal execution now requires the explicit `WEDGE_ENABLE_LIVE_MT5=1` opt-in; enabling it without an available MT5 library fails instead of silently simulating. Use a demo terminal for testing.
 

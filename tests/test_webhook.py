@@ -198,13 +198,19 @@ class WebhookTests(unittest.TestCase):
         downstream.assert_not_awaited()
         send.assert_not_awaited()
 
-    def test_missing_or_legacy_configuration_fails_closed(self):
-        for key in ("", " ", "default-secure-wedge-key"):
+    def test_missing_or_placeholder_configuration_fails_closed(self):
+        for key in ("", " ", "default-secure-wedge-key", "your-super-secure-webhook-key"):
             with self.subTest(key=key), patch.object(webhook, "API_KEY", key):
-                with patch.object(webhook, "execute_mt5_order") as executor:
-                    response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
-                    self.assertEqual(response.status_code, 503)
-                    executor.assert_not_called()
+                with patch.object(webhook, "execute_mt5_order") as mt5, \
+                        patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:
+                    for payload in (MT5_PAYLOAD, SOLANA_PAYLOAD):
+                        for headers in ({"X-Wedge-Key": key}, {}):
+                            response = self.client.post("/webhook", json=payload, headers=headers)
+                            self.assertEqual(response.status_code, 503)
+                            self.assertEqual(response.json(), {"detail": "Webhook authentication is not configured."})
+                    mt5.assert_not_called()
+                    solana.assert_not_awaited()
+                    self.notification.assert_not_awaited()
 
     def test_wrong_and_missing_keys_do_not_dispatch(self):
         with patch.object(webhook, "execute_mt5_order") as executor:
@@ -218,6 +224,7 @@ class WebhookTests(unittest.TestCase):
             ("unit-test-only", [(b"x-wedge-key", b"wrong")], 403),
             ("unit-test-only", [(b"x-wedge-key", b"unit-test-only")] * 2, 403),
             ("", [(b"x-wedge-key", b"unit-test-only")], 503),
+            ("your-super-secure-webhook-key", [(b"x-wedge-key", b"your-super-secure-webhook-key")], 503),
         )
         for path, root_path in (("/webhook", ""), ("/edge/webhook", "/edge"), ("/webhook/", "")):
             for key, headers, status in cases:

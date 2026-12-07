@@ -137,7 +137,8 @@ class _NotificationHTTPLogFilter(logging.Filter):
 logging.getLogger("httpx").addFilter(_NotificationHTTPLogFilter())
 
 def _require_api_key(header_values: list[str]) -> str:
-    if not API_KEY.strip() or API_KEY == "default-secure-wedge-key":
+    # Reject both the historical default and the former documentation example.
+    if not API_KEY.strip() or API_KEY in ("default-secure-wedge-key", "your-super-secure-webhook-key"):
         raise HTTPException(status_code=503, detail="Webhook authentication is not configured.")
     # Reject ambiguous credentials instead of relying on the first header value.
     if len(header_values) != 1:
