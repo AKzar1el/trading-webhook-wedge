@@ -6,6 +6,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
+import anyio
 import httpx
 from fastapi.testclient import TestClient
 
@@ -78,6 +79,26 @@ class WebhookTests(unittest.TestCase):
 
     def test_health_is_available_without_key(self):
         self.assertEqual(self.client.get("/health").json(), {"status": "online"})
+
+    def test_health_remains_available_when_worker_thread_pool_is_saturated(self):
+        async def check_health():
+            limiter = anyio.to_thread.current_default_thread_limiter()
+            original_tokens = limiter.total_tokens
+            borrower = object()
+            limiter.total_tokens = 1
+            limiter.acquire_on_behalf_of_nowait(borrower)
+            try:
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=webhook.app), base_url="http://test"
+                ) as client:
+                    response = await asyncio.wait_for(client.get("/health"), timeout=1.0)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {"status": "online"})
+            finally:
+                limiter.release_on_behalf_of(borrower)
+                limiter.total_tokens = original_tokens
+
+        asyncio.run(check_health())
 
     def test_oversized_webhook_body_is_rejected_before_dispatch(self):
         body = json.dumps(MT5_PAYLOAD).encode() + b" " * (16 * 1024)

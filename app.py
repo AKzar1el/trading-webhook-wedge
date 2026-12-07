@@ -324,5 +324,5 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
         raise HTTPException(status_code=400, detail="Invalid engine specified. Choose 'mt5' or 'solana'.")
 
 @app.get("/health")
-def health_check():
+async def health_check():
     return {"status": "online"}
