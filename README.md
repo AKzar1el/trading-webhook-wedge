@@ -89,6 +89,8 @@ The experimental Solana quote path explicitly requests an exact-input quote and 
 
 Discord and Telegram notifications are best-effort and run after the HTTP response is sent, so a slow notification service does not delay the webhook acknowledgement. Each provider has an independent five-second delivery deadline; a stalled Discord request is cancelled so Telegram can still be attempted. A delivery failure is logged without changing the execution outcome or retrying the order. Notifications are not durably queued and can be lost if the process stops. Discord mentions are disabled, and Telegram alerts use plain text so symbols do not interfere with message parsing.
 
+Notification delivery checks the provider's HTTP status and closes the response without reading or decompressing its body. The application does not accumulate response bodies in memory or wait for them before proceeding to the next provider. A successful HTTP status does not independently confirm that the provider displayed the message.
+
 Experimental Solana quotes have a five-second overall asynchronous request deadline in addition to HTTPX's per-operation timeouts. A stalled request is cancelled and reported as a redacted HTTP 500 failure; no automatic retry or transaction submission occurs.
 
 Quote responses are streamed and limited to 256 KiB (262,144 bytes) before JSON parsing, even if the upstream server omits Content-Length. The adapter requests uncompressed responses and rejects other content encodings before reading the body to avoid unbounded decompression. Oversized or encoded responses fail with the same redacted HTTP 500 error; no partial quote is returned.

@@ -781,53 +781,67 @@ class ResponseOrderingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class NotificationTests(unittest.IsolatedAsyncioTestCase):
+    def mock_client(self, handler):
+        real_client = httpx.AsyncClient
+        return patch.object(webhook.httpx, "AsyncClient", side_effect=lambda: real_client(
+            transport=httpx.MockTransport(handler)
+        ))
+
+    async def test_notification_responses_are_closed_without_reading_bodies(self):
+        for status in (200, 204, 302, 429, 500):
+            with self.subTest(status=status):
+                body = QuoteBodyStream([b"unused response bytes"])
+                handler = Mock(return_value=httpx.Response(status, stream=body))
+                with self.mock_client(handler):
+                    if status in (200, 204):
+                        await webhook._post_notification("https://discord.example/webhook", {"test": True})
+                    else:
+                        with self.assertRaises(httpx.HTTPStatusError):
+                            await webhook._post_notification("https://discord.example/webhook", {"test": True})
+                self.assertEqual(body.read_count, 0)
+                self.assertTrue(body.closed)
+                handler.assert_called_once()
+
     async def test_stalled_discord_is_cancelled_and_telegram_still_receives_alert(self):
-        client = AsyncMock()
         cancelled = asyncio.Event()
 
-        async def post(url, **kwargs):
-            if url.startswith("https://discord.example/"):
+        async def post(request):
+            if request.url.host == "discord.example":
                 try:
                     await asyncio.Future()
                 finally:
                     cancelled.set()
-            return Mock()
+            return httpx.Response(200)
 
-        client.post.side_effect = post
-        context = AsyncMock()
-        context.__aenter__.return_value = client
-        with patch.multiple(webhook, DISCORD_WEBHOOK_URL="https://discord.example/webhook", TELEGRAM_BOT_TOKEN="test", TELEGRAM_CHAT_ID="123", NOTIFICATION_TIMEOUT_SECONDS=0.1), patch.object(webhook.httpx, "AsyncClient", return_value=context):
+        handler = AsyncMock(side_effect=post)
+        with patch.multiple(webhook, DISCORD_WEBHOOK_URL="https://discord.example/webhook", TELEGRAM_BOT_TOKEN="test", TELEGRAM_CHAT_ID="123", NOTIFICATION_TIMEOUT_SECONDS=0.1), self.mock_client(handler):
             with self.assertLogs(webhook.logger, level="WARNING") as logs:
                 await asyncio.wait_for(webhook.send_notification("Trade Simulated", "Test"), timeout=2)
         self.assertTrue(cancelled.is_set())
-        self.assertEqual(client.post.await_count, 2)
-        self.assertTrue(client.post.await_args_list[1].args[0].startswith("https://api.telegram.org/"))
-        self.assertEqual(context.__aexit__.await_count, 2)
+        self.assertEqual(handler.await_count, 2)
+        self.assertEqual(handler.await_args_list[1].args[0].url.host, "api.telegram.org")
         self.assertIn("Discord notification failed (TimeoutError)", "\n".join(logs.output))
 
     async def test_notifications_disable_mentions_and_use_plain_telegram_text(self):
-        client = AsyncMock()
-        client.post.return_value = Mock()
-        context = AsyncMock()
-        context.__aenter__.return_value = client
-        with patch.multiple(webhook, DISCORD_WEBHOOK_URL="https://discord.example/webhook", TELEGRAM_BOT_TOKEN="test", TELEGRAM_CHAT_ID="123"), patch.object(webhook.httpx, "AsyncClient", return_value=context):
+        handler = Mock(side_effect=lambda request: httpx.Response(200))
+        with patch.multiple(webhook, DISCORD_WEBHOOK_URL="https://discord.example/webhook", TELEGRAM_BOT_TOKEN="test", TELEGRAM_CHAT_ID="123"), self.mock_client(handler):
             await webhook.send_notification("Trade Simulated", "Symbol: _@everyone_[test]")
-        self.assertEqual(client.post.await_count, 2)
-        discord = client.post.await_args_list[0].kwargs["json"]
-        telegram = client.post.await_args_list[1].kwargs["json"]
+        self.assertEqual(handler.call_count, 2)
+        discord_request, telegram_request = [call.args[0] for call in handler.call_args_list]
+        self.assertEqual(discord_request.method, "POST")
+        self.assertEqual(telegram_request.method, "POST")
+        discord = json.loads(discord_request.content)
+        telegram = json.loads(telegram_request.content)
         self.assertEqual(discord["allowed_mentions"], {"parse": []})
         self.assertNotIn("parse_mode", telegram)
         self.assertIn("Symbol: _@everyone_[test]", telegram["text"])
 
     async def test_discord_failure_does_not_prevent_telegram_delivery(self):
-        client = AsyncMock()
-        client.post.side_effect = [RuntimeError("secret URL"), Mock()]
-        context = AsyncMock()
-        context.__aenter__.return_value = client
-        with patch.multiple(webhook, DISCORD_WEBHOOK_URL="https://discord.example/webhook", TELEGRAM_BOT_TOKEN="test", TELEGRAM_CHAT_ID="123"), patch.object(webhook.httpx, "AsyncClient", return_value=context):
+        handler = Mock(side_effect=[RuntimeError("secret URL"), httpx.Response(200)])
+        with patch.multiple(webhook, DISCORD_WEBHOOK_URL="https://discord.example/webhook", TELEGRAM_BOT_TOKEN="test", TELEGRAM_CHAT_ID="123"), self.mock_client(handler):
             with self.assertLogs(webhook.logger, level="WARNING") as logs:
                 await webhook.send_notification("Trade Simulated", "Test")
-        self.assertEqual(client.post.await_count, 2)
+        self.assertEqual(handler.call_count, 2)
         self.assertNotIn("secret URL", "\n".join(logs.output))
 
 

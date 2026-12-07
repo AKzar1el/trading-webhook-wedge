@@ -178,8 +178,9 @@ async def validate_raw_json(request: Request) -> Decimal | None:
 
 async def _post_notification(url: str, payload: dict):
     async with httpx.AsyncClient() as client:
-        response = await client.post(url, json=payload)
-        response.raise_for_status()
+        # Only the HTTP status is used; do not buffer or decode provider bodies.
+        async with client.stream("POST", url, json=payload) as response:
+            response.raise_for_status()
 
 
 async def send_notification(title: str, message: str, success: bool = True):
