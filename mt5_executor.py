@@ -10,6 +10,7 @@ from threading import Lock
 MT5_AVAILABLE = False
 MT5_LOCK = Lock()
 MAX_MT5_MAGIC_NUMBER = 2**63 - 1
+MAX_MT5_ORDER_TICKET = 2**64 - 1
 BIDI_FORMAT_CONTROLS = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 logger = logging.getLogger(__name__)
 
@@ -152,7 +153,7 @@ def _execute_live_order(symbol, action, volume, magic):
     price = _read_order_result_field(result, "price")
     comment = _read_order_result_field(result, "comment")
     if (
-        type(ticket) is not int or ticket < 0
+        type(ticket) is not int or not 0 <= ticket <= MAX_MT5_ORDER_TICKET
         or not _positive_finite_number(filled_volume)
         or not _positive_finite_number(price)
         or not isinstance(comment, str)

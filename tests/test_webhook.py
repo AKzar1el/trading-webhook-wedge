@@ -923,6 +923,10 @@ class WebhookTests(unittest.TestCase):
             {},
             {**confirmed, "retcode": "10009"},
             {**confirmed, "order": None},
+            {**confirmed, "order": -1},
+            {**confirmed, "order": True},
+            {**confirmed, "order": 2**64},
+            {**confirmed, "retcode": 10010, "volume": 0.04, "order": 2**64},
             {**confirmed, "volume": float("nan")},
             {**confirmed, "volume": 10**400},
             {**confirmed, "volume": 0},
@@ -953,6 +957,25 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual(response.json()["status"], "execution_unknown")
                 self.assertNotIn("ticket", response.json()["details"])
                 self.assertFalse(self.notification.await_args.kwargs["success"])
+                terminal.order_send.assert_called_once()
+                terminal.shutdown.assert_called_once()
+
+    def test_mt5_order_ticket_unsigned_boundaries_are_preserved(self):
+        for ticket in (0, 2**64 - 1):
+            with self.subTest(ticket=ticket):
+                terminal = Mock()
+                terminal.initialize.return_value = True
+                terminal.symbol_info_tick.return_value = SimpleNamespace(ask=1.1, bid=1.0)
+                terminal.TRADE_RETCODE_DONE = 10009
+                terminal.TRADE_RETCODE_DONE_PARTIAL = 10010
+                terminal.order_send.return_value = SimpleNamespace(
+                    retcode=10009, order=ticket, volume=0.1, price=1.1, comment="done"
+                )
+                with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
+                    response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["status"], "success")
+                self.assertEqual(response.json()["details"]["ticket"], ticket)
                 terminal.order_send.assert_called_once()
                 terminal.shutdown.assert_called_once()
 
