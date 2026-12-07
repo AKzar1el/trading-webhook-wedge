@@ -108,6 +108,47 @@ class WebhookTests(unittest.TestCase):
         asyncio.run(middleware({"type": "http", "method": "POST", "headers": []}, receive, AsyncMock()))
         self.assertEqual(receive.await_count, 3)
 
+    def test_slow_streamed_body_times_out_before_dispatch(self):
+        downstream = AsyncMock()
+        middleware = webhook.WebhookBodyLimitMiddleware(downstream)
+        send = AsyncMock()
+        chunks = 0
+        cancelled = False
+
+        async def receive():
+            nonlocal chunks, cancelled
+            try:
+                # Each chunk arrives within the timeout, but the whole body does not.
+                await asyncio.sleep(0.02)
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            chunks += 1
+            return {"type": "http.request", "body": b"a", "more_body": chunks < 10}
+
+        with patch.object(webhook, "WEBHOOK_BODY_TIMEOUT_SECONDS", 0.08, create=True):
+            asyncio.run(middleware({"type": "http", "method": "POST", "headers": []}, receive, send))
+
+        self.assertTrue(cancelled)
+        downstream.assert_not_awaited()
+        self.assertEqual(send.await_count, 2)
+        self.assertEqual(send.await_args_list[0].args[0]["status"], 408)
+        self.assertEqual(json.loads(send.await_args_list[1].args[0]["body"]), {
+            "detail": "Webhook body read timed out."
+        })
+
+    def test_disconnected_stream_is_not_dispatched_or_answered(self):
+        downstream = AsyncMock()
+        middleware = webhook.WebhookBodyLimitMiddleware(downstream)
+        receive = AsyncMock(side_effect=[
+            {"type": "http.request", "body": b"partial", "more_body": True},
+            {"type": "http.disconnect"},
+        ])
+        send = AsyncMock()
+        asyncio.run(middleware({"type": "http", "method": "POST", "headers": []}, receive, send))
+        downstream.assert_not_awaited()
+        send.assert_not_awaited()
+
     def test_missing_or_legacy_configuration_fails_closed(self):
         for key in ("", " ", "default-secure-wedge-key"):
             with self.subTest(key=key), patch.object(webhook, "API_KEY", key):

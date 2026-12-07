@@ -73,7 +73,7 @@ Response status is `simulated` for a dry run, `quote_only` for a Solana quote, `
 
 Validation errors identify known fields but do not echo submitted values or unknown field names. Multiple unknown fields produce one body-level `extra_forbidden` error.
 
-Webhook POST bodies are limited to 16 KiB (16,384 bytes). Larger requests return HTTP 413 before JSON parsing or adapter dispatch. The limit counts actual bytes received, including streamed requests without a Content-Length header. Configure equivalent request-size and timeout limits at the reverse proxy for defense in depth.
+Webhook POST bodies are limited to 16 KiB (16,384 bytes). Larger requests return HTTP 413 before JSON parsing or adapter dispatch. The limit counts actual bytes received, including streamed requests without a Content-Length header. The entire body must arrive within ten seconds of the application starting to read it; slow or stalled uploads return HTTP 408 before dispatch. This deadline does not limit order execution or notification delivery. Configure equivalent request-size and timeout limits at the reverse proxy for defense in depth.
 
 MT5 symbols containing embedded control characters (including NUL and line breaks) or invalid Unicode are rejected before terminal access. Ordinary broker-specific suffixes and punctuation remain supported. The executor also rejects malformed symbols when called directly, including in simulation mode.
 

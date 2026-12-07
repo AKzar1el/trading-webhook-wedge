@@ -19,36 +19,53 @@ from mt5_executor import MAX_MT5_MAGIC_NUMBER, MT5ExecutionUnknown, execute_mt5_
 from solana_executor import execute_solana_swap, is_valid_mint_address, is_valid_raw_amount
 
 MAX_WEBHOOK_BODY_BYTES = 16 * 1024
+WEBHOOK_BODY_TIMEOUT_SECONDS = 10.0
+
+
+class _WebhookBodyTooLarge(Exception):
+    pass
 
 
 class WebhookBodyLimitMiddleware:
-    """Bound POST bodies before FastAPI buffers or parses them."""
+    """Bound POST body size and read time before adapter dispatch."""
 
     def __init__(self, app: ASGIApp):
         self.app = app
+
+    async def _read_body(self, receive: Receive) -> bytes | None:
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return None
+            chunk = message.get("body", b"")
+            if len(chunk) > MAX_WEBHOOK_BODY_BYTES - len(body):
+                raise _WebhookBodyTooLarge()
+            body.extend(chunk)
+            if not message.get("more_body", False):
+                return bytes(body)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
         if scope["type"] != "http" or scope["method"] != "POST":
             await self.app(scope, receive, send)
             return
 
-        body = bytearray()
-        while True:
-            message = await receive()
-            if message["type"] == "http.disconnect":
-                return
-            chunk = message.get("body", b"")
-            if len(chunk) > MAX_WEBHOOK_BODY_BYTES - len(body):
-                response = JSONResponse(status_code=413, content={
-                    "detail": f"Webhook body exceeds {MAX_WEBHOOK_BODY_BYTES} bytes."
-                })
-                await response(scope, receive, send)
-                return
-            body.extend(chunk)
-            if not message.get("more_body", False):
-                break
+        try:
+            # One deadline for the entire body, not a fresh timeout per chunk.
+            buffered = await asyncio.wait_for(self._read_body(receive), timeout=WEBHOOK_BODY_TIMEOUT_SECONDS)
+        except _WebhookBodyTooLarge:
+            response = JSONResponse(status_code=413, content={
+                "detail": f"Webhook body exceeds {MAX_WEBHOOK_BODY_BYTES} bytes."
+            })
+            await response(scope, receive, send)
+            return
+        except asyncio.TimeoutError:
+            response = JSONResponse(status_code=408, content={"detail": "Webhook body read timed out."})
+            await response(scope, receive, send)
+            return
 
-        buffered = bytes(body)
+        if buffered is None:
+            return
 
         async def replay_body():
             nonlocal buffered
