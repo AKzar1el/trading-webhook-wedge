@@ -87,6 +87,28 @@ class WebhookTests(unittest.TestCase):
     def test_health_is_available_without_key(self):
         self.assertEqual(self.client.get("/health").json(), {"status": "online"})
 
+    def test_readiness_distinguishes_liveness_from_auth_configuration(self):
+        with patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:
+            for key in ("", " ", "default-secure-wedge-key", "your-super-secure-webhook-key",
+                        "invalid,key", "invalid key", "caf\u00e9", "unit-test-only"):
+                with self.subTest(key=key), patch.object(webhook, "API_KEY", key):
+                    health = self.client.get("/health")
+                    readiness = self.client.get("/ready")
+                    self.assertEqual(health.status_code, 200)
+                    if key == "unit-test-only":
+                        self.assertEqual(readiness.status_code, 200)
+                        self.assertEqual(readiness.json(), {"status": "ready"})
+                        self.assertNotIn(key, readiness.text)
+                    else:
+                        self.assertEqual(readiness.status_code, 503)
+                        self.assertEqual(readiness.json(), {
+                            "detail": "Webhook authentication is not configured."
+                        })
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            self.notification.assert_not_awaited()
+
     def test_unrelated_post_routes_are_rejected_without_reading_body(self):
         async def unread_body():
             self.fail("Unrelated POST body must not be consumed")

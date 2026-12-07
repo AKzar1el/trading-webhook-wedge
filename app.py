@@ -140,7 +140,7 @@ class _NotificationHTTPLogFilter(logging.Filter):
 
 logging.getLogger("httpx").addFilter(_NotificationHTTPLogFilter())
 
-def _require_api_key(header_values: list[str]) -> str:
+def _require_configured_api_key() -> str:
     # A configured key must survive HTTP header transport without normalization.
     # Commas are ambiguous because intermediaries can combine repeated headers.
     if (
@@ -149,11 +149,16 @@ def _require_api_key(header_values: list[str]) -> str:
         or API_KEY in ("default-secure-wedge-key", "your-super-secure-webhook-key")
     ):
         raise HTTPException(status_code=503, detail="Webhook authentication is not configured.")
+    return API_KEY
+
+
+def _require_api_key(header_values: list[str]) -> str:
+    configured_key = _require_configured_api_key()
     # Reject ambiguous credentials instead of relying on the first header value.
     if len(header_values) != 1:
         raise HTTPException(status_code=403, detail="Invalid X-Wedge-Key.")
     header_key = header_values[0]
-    if header_key and hmac.compare_digest(header_key.encode("utf-8"), API_KEY.encode("utf-8")):
+    if header_key and hmac.compare_digest(header_key.encode("utf-8"), configured_key.encode("utf-8")):
         return header_key
     raise HTTPException(status_code=403, detail="Invalid X-Wedge-Key.")
 
@@ -365,3 +370,10 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
 @app.get("/health")
 async def health_check():
     return {"status": "online"}
+
+
+@app.get("/ready", responses={503: {"description": "Webhook authentication is not configured"}})
+async def readiness_check():
+    # Check ingress configuration without accessing either trading adapter.
+    _require_configured_api_key()
+    return {"status": "ready"}
