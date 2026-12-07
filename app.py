@@ -1,3 +1,4 @@
+import asyncio
 import os
 import hmac
 import json
@@ -46,6 +47,7 @@ async def invalid_payload(request, exc: RequestValidationError):
 DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "")
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+NOTIFICATION_TIMEOUT_SECONDS = 5.0
 
 async def get_api_key(request: Request, header_key: str | None = Depends(api_key_header)):
     if not API_KEY.strip() or API_KEY == "default-secure-wedge-key":
@@ -112,6 +114,12 @@ async def validate_raw_json(request: Request) -> Decimal | None:
     return None
 
 
+async def _post_notification(url: str, payload: dict):
+    async with httpx.AsyncClient() as client:
+        response = await client.post(url, json=payload)
+        response.raise_for_status()
+
+
 async def send_notification(title: str, message: str, success: bool = True):
     # 1. Discord Alerts
     if DISCORD_WEBHOOK_URL:
@@ -125,9 +133,11 @@ async def send_notification(title: str, message: str, success: bool = True):
             }]
         }
         try:
-            async with httpx.AsyncClient() as client:
-                response = await client.post(DISCORD_WEBHOOK_URL, json=payload)
-                response.raise_for_status()
+            # HTTPX's per-operation timeouts do not cap total delivery time.
+            await asyncio.wait_for(
+                _post_notification(DISCORD_WEBHOOK_URL, payload),
+                timeout=NOTIFICATION_TIMEOUT_SECONDS,
+            )
         except Exception as e:
             logger.warning("Discord notification failed (%s)", type(e).__name__)
 
@@ -137,12 +147,10 @@ async def send_notification(title: str, message: str, success: bool = True):
         text = f"{emoji} {title}\n\n{message}"
         url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
         try:
-            async with httpx.AsyncClient() as client:
-                response = await client.post(url, json={
-                    "chat_id": TELEGRAM_CHAT_ID,
-                    "text": text
-                })
-                response.raise_for_status()
+            await asyncio.wait_for(
+                _post_notification(url, {"chat_id": TELEGRAM_CHAT_ID, "text": text}),
+                timeout=NOTIFICATION_TIMEOUT_SECONDS,
+            )
         except Exception as e:
             logger.warning("Telegram notification failed (%s)", type(e).__name__)
 

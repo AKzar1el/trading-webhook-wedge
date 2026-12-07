@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import unittest
@@ -594,6 +595,30 @@ class ResponseOrderingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class NotificationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stalled_discord_is_cancelled_and_telegram_still_receives_alert(self):
+        client = AsyncMock()
+        cancelled = asyncio.Event()
+
+        async def post(url, **kwargs):
+            if url.startswith("https://discord.example/"):
+                try:
+                    await asyncio.Future()
+                finally:
+                    cancelled.set()
+            return Mock()
+
+        client.post.side_effect = post
+        context = AsyncMock()
+        context.__aenter__.return_value = client
+        with patch.multiple(webhook, DISCORD_WEBHOOK_URL="https://discord.example/webhook", TELEGRAM_BOT_TOKEN="test", TELEGRAM_CHAT_ID="123", NOTIFICATION_TIMEOUT_SECONDS=0.1), patch.object(webhook.httpx, "AsyncClient", return_value=context):
+            with self.assertLogs(webhook.logger, level="WARNING") as logs:
+                await asyncio.wait_for(webhook.send_notification("Trade Simulated", "Test"), timeout=2)
+        self.assertTrue(cancelled.is_set())
+        self.assertEqual(client.post.await_count, 2)
+        self.assertTrue(client.post.await_args_list[1].args[0].startswith("https://api.telegram.org/"))
+        self.assertEqual(context.__aexit__.await_count, 2)
+        self.assertIn("Discord notification failed (TimeoutError)", "\n".join(logs.output))
+
     async def test_notifications_disable_mentions_and_use_plain_telegram_text(self):
         client = AsyncMock()
         client.post.return_value = Mock()
