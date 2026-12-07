@@ -18,7 +18,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 # Import executors
 from mt5_executor import MAX_MT5_MAGIC_NUMBER, MT5ExecutionUnknown, execute_mt5_order, is_valid_mt5_symbol
-from solana_executor import execute_solana_swap, is_valid_mint_address, is_valid_raw_amount
+from solana_executor import WSOL_MINT, execute_solana_swap, is_valid_mint_address, is_valid_raw_amount
 
 MAX_WEBHOOK_BODY_BYTES = 16 * 1024
 WEBHOOK_BODY_TIMEOUT_SECONDS = 10.0
@@ -278,6 +278,8 @@ class AlertPayload(BaseModel):
                 raise ValueError("Solana volume must be a positive, safely representable integer in raw input units.")
             if not is_valid_mint_address(self.symbol):
                 raise ValueError("Solana symbol must be a base58-encoded 32-byte mint address.")
+            if self.symbol == WSOL_MINT:
+                raise ValueError("Solana swap requires a mint other than wrapped SOL.")
         elif not is_valid_mt5_symbol(self.symbol):
             raise ValueError("MT5 symbol must not contain control characters or invalid Unicode.")
         return self

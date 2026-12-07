@@ -370,6 +370,18 @@ class WebhookTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 422, response.text)
             executor.assert_not_called()
 
+    def test_solana_same_mint_swaps_do_not_dispatch(self):
+        wrapped_sol = "So11111111111111111111111111111111111111112"
+        with patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock, return_value={"mock": True}) as executor:
+            for action in ("buy", "sell"):
+                with self.subTest(action=action):
+                    response = self.client.post("/webhook", json={
+                        **SOLANA_PAYLOAD, "symbol": wrapped_sol, "action": action,
+                    }, headers=self.headers)
+                    self.assertEqual(response.status_code, 422, response.text)
+            executor.assert_not_awaited()
+            self.notification.assert_not_awaited()
+
     def test_solana_fractional_json_amounts_cannot_round_to_integers(self):
         cases = (
             "1.0000000000000000001", "0.99999999999999999999",
@@ -1091,6 +1103,16 @@ class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(solana_executor.httpx, "AsyncClient") as network:
             with self.assertRaises(ValueError):
                 await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "hold", 1)
+            network.assert_not_called()
+
+    async def test_same_mint_swap_is_rejected_in_both_modes(self):
+        wrapped_sol = "So11111111111111111111111111111111111111112"
+        with patch.object(solana_executor.httpx, "AsyncClient", side_effect=AssertionError("Unexpected network client")) as network:
+            for mode in ("0", "1"):
+                with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": mode}):
+                    for action in ("buy", "sell"):
+                        with self.subTest(mode=mode, action=action), self.assertRaises(ValueError):
+                            await solana_executor.execute_solana_swap(wrapped_sol, action, 1)
             network.assert_not_called()
 
     async def test_opt_in_quote_only_performs_read_only_request(self):

@@ -5,6 +5,7 @@ from decimal import Decimal
 import httpx
 
 BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+WSOL_MINT = "So11111111111111111111111111111111111111112"
 MAX_SAFE_RAW_AMOUNT = 2**53 - 1
 QUOTE_TIMEOUT_SECONDS = 5.0
 MAX_QUOTE_BODY_BYTES = 256 * 1024
@@ -101,8 +102,8 @@ async def execute_solana_swap(token_address: str, action: str, amount: float, sl
         raise ValueError("Invalid slippage percentage.")
     if not is_valid_mint_address(token_address):
         raise ValueError("Solana mint must be a base58-encoded 32-byte address.")
-    # WSOL address (wrapped SOL)
-    WSOL_MINT = "So11111111111111111111111111111111111111112"
+    if token_address == WSOL_MINT:
+        raise ValueError("Solana swap requires a mint other than wrapped SOL.")
     
     input_mint = WSOL_MINT if action.lower() == "buy" else token_address
     output_mint = token_address if action.lower() == "buy" else WSOL_MINT
