@@ -90,11 +90,15 @@ def _validate_quote(quote, input_mint, output_mint, amount, slippage_bps):
 
 def _declared_quote_length(headers: httpx.Headers) -> int | None:
     lengths = headers.get_list("content-length")
+    transfer_encodings = headers.get_list("transfer-encoding")
+    # Accept only framing that the quote transport can unambiguously decode.
+    if transfer_encodings:
+        if lengths:
+            raise RuntimeError("Solana quote has conflicting response framing.")
+        if len(transfer_encodings) != 1 or transfer_encodings[0].strip(" \t").lower() != "chunked":
+            raise RuntimeError("Solana quote has unsupported transfer encoding.")
     if not lengths:
         return None
-    # Transfer-Encoding and Content-Length cannot jointly frame a response.
-    if "transfer-encoding" in headers:
-        raise RuntimeError("Solana quote has conflicting response framing.")
     if len(lengths) != 1:
         raise RuntimeError("Solana quote has ambiguous content length.")
     value = lengths[0].strip(" \t")

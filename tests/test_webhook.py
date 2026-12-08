@@ -1086,16 +1086,38 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual(streams[0].read_count, 0)
                 self.assertTrue(streams[0].closed)
 
-    def test_chunked_quote_without_content_length_remains_compatible(self):
-        def handler(request):
-            body = json.dumps(quote_for_request(request)).encode()
-            return httpx.Response(200, headers={"Transfer-Encoding": "chunked"},
-                                  stream=QuoteBodyStream([body[:10], body[10:]]))
+    def test_unsupported_quote_transfer_encoding_is_rejected_before_body_read(self):
+        for values in ([""], ["identity"], ["gzip"], ["gzip, chunked"],
+                       ["chunked, chunked"], ["chunked; foo=bar"], ["chunked", "chunked"]):
+            with self.subTest(values=values):
+                streams = []
 
-        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
-            result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
-        self.assertEqual(result.status_code, 200, result.text)
-        self.assertEqual(result.json()["status"], "quote_only")
+                def handler(request):
+                    body = json.dumps(quote_for_request(request)).encode()
+                    stream = QuoteBodyStream([body])
+                    streams.append(stream)
+                    return httpx.Response(200, headers=[("Transfer-Encoding", value) for value in values],
+                                          stream=stream)
+
+                with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+                    result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+                self.assertEqual(result.status_code, 500, result.text)
+                self.assertEqual(result.json(), {"detail": "Solana request failed."})
+                self.assertEqual(streams[0].read_count, 0)
+                self.assertTrue(streams[0].closed)
+
+    def test_chunked_quote_without_content_length_remains_compatible(self):
+        for encoding in ("chunked", "ChUnKeD", "\tchunked "):
+            with self.subTest(encoding=encoding):
+                def handler(request):
+                    body = json.dumps(quote_for_request(request)).encode()
+                    return httpx.Response(200, headers={"Transfer-Encoding": encoding},
+                                          stream=QuoteBodyStream([body[:10], body[10:]]))
+
+                with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+                    result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json()["status"], "quote_only")
 
     def test_quote_length_must_match_complete_body(self):
         for offset in (-1, 0, 1):
