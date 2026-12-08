@@ -1026,6 +1026,27 @@ class WebhookTests(unittest.TestCase):
                 self.assertTrue(streams[0].closed)
                 self.assertFalse(self.notification.await_args.kwargs["success"])
 
+    def test_range_header_on_ok_quote_is_rejected_without_reading_body(self):
+        for ranges in (["bytes 0-127/256"], [""], ["bytes 0-127/256", "bytes 0-127/256"]):
+            with self.subTest(ranges=ranges):
+                streams = []
+
+                def handler(request):
+                    stream = QuoteBodyStream([json.dumps(quote_for_request(request)).encode()])
+                    streams.append(stream)
+                    headers = [("Content-Type", "application/json")]
+                    headers.extend(("Content-Range", value) for value in ranges)
+                    return httpx.Response(200, headers=headers, stream=stream)
+
+                with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+                    result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+                self.assertEqual(result.status_code, 500, result.text)
+                self.assertEqual(result.json(), {"detail": "Solana request failed."})
+                self.assertEqual(len(streams), 1)
+                self.assertEqual(streams[0].read_count, 0)
+                self.assertTrue(streams[0].closed)
+                self.assertFalse(self.notification.await_args.kwargs["success"])
+
     def test_stalled_quote_body_is_cancelled_and_closed(self):
         cancelled = Mock()
 

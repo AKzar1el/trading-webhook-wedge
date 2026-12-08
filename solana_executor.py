@@ -110,6 +110,8 @@ async def _fetch_quote(url, params):
             # A quote must be a complete response, not an accepted or partial result.
             if response.status_code != 200:
                 raise RuntimeError("Solana quote has unexpected success status.")
+            if "content-range" in response.headers:
+                raise RuntimeError("Solana quote has unexpected content range.")
             # Only absent or unambiguous identity encoding is supported.
             # Reject malformed declarations before consuming any response bytes.
             encodings = response.headers.get_list("content-encoding")
