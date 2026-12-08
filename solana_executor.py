@@ -143,7 +143,9 @@ async def _fetch_quote(url, params):
                 body.extend(chunk)
             if declared_length is not None and len(body) != declared_length:
                 raise RuntimeError("Solana quote does not match declared content length.")
-            return json.loads(body, object_pairs_hook=_unique_quote_object)
+            # Decode explicitly: json.loads(bytes) also auto-detects UTF-16/32
+            # and strips a BOM, which are not part of our upstream JSON contract.
+            return json.loads(body.decode("utf-8"), object_pairs_hook=_unique_quote_object)
 
 
 async def execute_solana_swap(token_address: str, action: str, amount: float, slippage: int | float | Decimal = 1.0):

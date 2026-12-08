@@ -870,6 +870,31 @@ class WebhookTests(unittest.TestCase):
             self.assertEqual(result.json()["details"]["quote"], quote)
             self.assertTrue(all(call.args[0].method == "GET" for call in handler.call_args_list))
 
+    def test_quote_requires_utf8_json_on_the_wire(self):
+        for encoding in ("utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be", "utf-8-sig", "latin-1", "utf-8"):
+            with self.subTest(encoding=encoding):
+                streams = []
+
+                def handler(request):
+                    quote = {**quote_for_request(request), "label": "caf\u00e9"}
+                    body = json.dumps(quote, ensure_ascii=False).encode(encoding)
+                    # A split multibyte character must still decode correctly.
+                    split = body.index(b"\xc3\xa9") + 1 if encoding == "utf-8" else 1
+                    stream = QuoteBodyStream([body[:split], body[split:]])
+                    streams.append(stream)
+                    return httpx.Response(200, headers={"Content-Type": "application/json", "Content-Length": str(len(body))}, stream=stream)
+
+                with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+                    result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+                self.assertTrue(streams[0].closed)
+                if encoding == "utf-8":
+                    self.assertEqual(result.status_code, 200, result.text)
+                    self.assertEqual(result.json()["details"]["quote"]["label"], "caf\u00e9")
+                else:
+                    self.assertEqual(result.status_code, 500, result.text)
+                    self.assertEqual(result.json(), {"detail": "Solana request failed."})
+                    self.assertEqual(self.notification.await_args.args[0], "Solana Request Failed")
+
     def test_slow_upstream_quote_is_cancelled_and_reported_as_failure(self):
         cancelled = Mock()
 
