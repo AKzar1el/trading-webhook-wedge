@@ -170,6 +170,22 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "simulated")
 
+    def test_declared_oversized_body_is_rejected_without_receiving_bytes(self):
+        for length in (b"16385", b"00016385", b"9" * 5000):
+            for key, expected_status in ((b"unit-test-only", 413), (b"wrong", 403)):
+                with self.subTest(length=length[:16], key=key):
+                    downstream = AsyncMock()
+                    middleware = webhook.WebhookBodyLimitMiddleware(downstream)
+                    receive = AsyncMock(side_effect=AssertionError("Body must not be read"))
+                    send = AsyncMock()
+                    asyncio.run(middleware({
+                        "type": "http", "method": "POST", "path": "/webhook",
+                        "headers": [(b"x-wedge-key", key), (b"content-length", length)],
+                    }, receive, send))
+                    receive.assert_not_awaited()
+                    downstream.assert_not_awaited()
+                    self.assertEqual(send.await_args_list[0].args[0]["status"], expected_status)
+
     def test_streamed_oversized_body_stops_at_limit_without_content_length(self):
         downstream = AsyncMock()
         middleware = webhook.WebhookBodyLimitMiddleware(downstream)
@@ -186,6 +202,25 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(receive.await_count, 2)
         downstream.assert_not_awaited()
         self.assertEqual(send.await_args_list[0].args[0]["status"], 413)
+
+    def test_unreliable_content_length_cannot_bypass_actual_byte_limit(self):
+        for lengths in ([b"1"], [b"invalid"], [b"1", b"16385"], [b"16384"]):
+            with self.subTest(lengths=lengths):
+                downstream = AsyncMock()
+                middleware = webhook.WebhookBodyLimitMiddleware(downstream)
+                receive = AsyncMock(return_value={
+                    "type": "http.request", "body": b"x" * (webhook.MAX_WEBHOOK_BODY_BYTES + 1),
+                    "more_body": False,
+                })
+                send = AsyncMock()
+                asyncio.run(middleware({
+                    "type": "http", "method": "POST", "path": "/webhook",
+                    "headers": [(b"x-wedge-key", b"unit-test-only")]
+                    + [(b"content-length", length) for length in lengths],
+                }, receive, send))
+                receive.assert_awaited_once()
+                downstream.assert_not_awaited()
+                self.assertEqual(send.await_args_list[0].args[0]["status"], 413)
 
     def test_streamed_valid_body_reaches_downstream_unchanged(self):
         async def downstream(scope, receive, send):

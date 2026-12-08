@@ -28,6 +28,19 @@ class _WebhookBodyTooLarge(Exception):
     pass
 
 
+def _declared_body_too_large(headers: Headers) -> bool:
+    lengths = headers.getlist("content-length")
+    if len(lengths) != 1:
+        return False
+    value = lengths[0].strip(" \t")
+    if not value.isascii() or not value.isdecimal():
+        return False
+    # Compare decimal digits without converting an arbitrarily large header to int.
+    digits = value.lstrip("0")
+    maximum = str(MAX_WEBHOOK_BODY_BYTES)
+    return len(digits) > len(maximum) or (len(digits) == len(maximum) and digits > maximum)
+
+
 class WebhookBodyLimitMiddleware:
     """Bound POST body size and read time before adapter dispatch."""
 
@@ -62,13 +75,18 @@ class WebhookBodyLimitMiddleware:
             return
 
         # Reject unauthenticated webhook uploads before consuming any body bytes.
+        headers = Headers(scope=scope)
         try:
-            _require_api_key(Headers(scope=scope).getlist(API_KEY_NAME))
+            _require_api_key(headers.getlist(API_KEY_NAME))
         except HTTPException as exc:
             await JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})(scope, receive, send)
             return
 
         try:
+            # A declared oversize upload needs no body read; smaller or missing
+            # declarations never replace the limit on actual bytes received.
+            if _declared_body_too_large(headers):
+                raise _WebhookBodyTooLarge()
             # One deadline for the entire body, not a fresh timeout per chunk.
             buffered = await asyncio.wait_for(self._read_body(receive), timeout=WEBHOOK_BODY_TIMEOUT_SECONDS)
         except _WebhookBodyTooLarge:
