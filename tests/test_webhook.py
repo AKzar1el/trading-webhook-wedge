@@ -1007,6 +1007,25 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(stream.read_count, 0)
         self.assertTrue(stream.closed)
 
+    def test_non_ok_success_status_is_not_a_complete_quote(self):
+        for status in (201, 202, 203, 204, 205, 206, 226):
+            with self.subTest(status=status):
+                streams = []
+
+                def handler(request):
+                    stream = QuoteBodyStream([json.dumps(quote_for_request(request)).encode()])
+                    streams.append(stream)
+                    return httpx.Response(status, headers={"Content-Type": "application/json"}, stream=stream)
+
+                with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+                    result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+                self.assertEqual(result.status_code, 500, result.text)
+                self.assertEqual(result.json(), {"detail": "Solana request failed."})
+                self.assertEqual(len(streams), 1)
+                self.assertEqual(streams[0].read_count, 0)
+                self.assertTrue(streams[0].closed)
+                self.assertFalse(self.notification.await_args.kwargs["success"])
+
     def test_stalled_quote_body_is_cancelled_and_closed(self):
         cancelled = Mock()
 

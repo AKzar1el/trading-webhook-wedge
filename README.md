@@ -115,6 +115,8 @@ HTTPX request logs are suppressed only within notification requests because Disc
 
 Experimental Solana quotes have a five-second overall asynchronous request deadline in addition to HTTPX's per-operation timeouts. A stalled request is cancelled and reported as a redacted HTTP 500 failure; no automatic retry or transaction submission occurs.
 
+Only upstream HTTP 200 responses are eligible for quote validation. Other success statuses (including 202 Accepted and 206 Partial Content) are rejected before reading the body and return the same redacted HTTP 500 failure.
+
 Quote responses are streamed and limited to 256 KiB (262,144 bytes) before JSON parsing, even if the upstream server omits Content-Length. A single valid Content-Length above this limit is rejected before reading any response bytes; the actual streamed byte limit still applies regardless of smaller or ambiguous declarations. The adapter requests uncompressed responses and accepts only an absent Content-Encoding header or a single case-insensitive `identity` value. Empty, repeated, combined or unsupported encodings are rejected before reading the body. Oversized or invalidly encoded responses fail with the same redacted HTTP 500 error; no partial quote is returned.
 
 The quote client also requests JSON (`Accept: application/json`). An explicitly non-JSON, empty, repeated or comma-containing Content-Type is rejected before the response body is read, with the same redacted HTTP 500 failure. A single `application/json` or JSON-suffixed application media type (including ordinary parameters) is accepted; a missing Content-Type remains compatible, but the body must still pass all JSON and quote validation checks.

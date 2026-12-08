@@ -107,6 +107,9 @@ async def _fetch_quote(url, params):
             "Accept": "application/json", "Accept-Encoding": "identity",
         }) as response:
             response.raise_for_status()
+            # A quote must be a complete response, not an accepted or partial result.
+            if response.status_code != 200:
+                raise RuntimeError("Solana quote has unexpected success status.")
             # Only absent or unambiguous identity encoding is supported.
             # Reject malformed declarations before consuming any response bytes.
             encodings = response.headers.get_list("content-encoding")
