@@ -1,6 +1,7 @@
 import asyncio
 import os
 import json
+import re
 from decimal import Decimal
 import httpx
 
@@ -102,13 +103,24 @@ def _declared_quote_too_large(headers: httpx.Headers) -> bool:
 
 async def _fetch_quote(url, params):
     async with httpx.AsyncClient() as client:
-        async with client.stream("GET", url, params=params, headers={"Accept-Encoding": "identity"}) as response:
+        async with client.stream("GET", url, params=params, headers={
+            "Accept": "application/json", "Accept-Encoding": "identity",
+        }) as response:
             response.raise_for_status()
             # Only absent or unambiguous identity encoding is supported.
             # Reject malformed declarations before consuming any response bytes.
             encodings = response.headers.get_list("content-encoding")
             if encodings and (len(encodings) != 1 or encodings[0].strip(" \t").lower() != "identity"):
                 raise RuntimeError("Solana quote has unsupported content encoding.")
+            # Preserve missing-header compatibility, but reject ambiguous or
+            # explicitly non-JSON responses without consuming their bodies.
+            media_types = response.headers.get_list("content-type")
+            if media_types and (
+                len(media_types) != 1 or "," in media_types[0]
+                or re.fullmatch(r"application/(?:json|[!#$%&'*+.^_`|~0-9a-z-]+\+json)",
+                                media_types[0].partition(";")[0].strip(" \t").lower()) is None
+            ):
+                raise RuntimeError("Solana quote has unsupported media type.")
             if _declared_quote_too_large(response.headers):
                 raise RuntimeError("Solana quote exceeds the response body limit.")
             body = bytearray()

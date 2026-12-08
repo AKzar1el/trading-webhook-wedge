@@ -965,6 +965,38 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual(result.status_code, 200, result.text)
                 self.assertEqual(result.json()["status"], "quote_only")
 
+    def test_invalid_quote_media_type_is_rejected_without_reading_body(self):
+        for values in (["text/html"], ["text/json"], [""], [" \t"],
+                       ["application/json, application/json"],
+                       ["application/json", "application/json"], ["application/+json"]):
+            with self.subTest(values=values):
+                stream = QuoteBodyStream([b"unread"])
+                headers = [("Content-Type", value) for value in values]
+                handler = Mock(return_value=httpx.Response(200, headers=headers, stream=stream))
+                with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+                    result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+                self.assertEqual(result.status_code, 500, result.text)
+                self.assertEqual(result.json(), {"detail": "Solana request failed."})
+                self.assertEqual(stream.read_count, 0)
+                self.assertTrue(stream.closed)
+                self.assertFalse(self.notification.await_args.kwargs["success"])
+
+    def test_json_quote_media_type_remains_compatible(self):
+        for media_type in (None, "application/json", " Application/JSON; charset=utf-8 ",
+                           "application/vnd.jupiter+json"):
+            with self.subTest(media_type=media_type):
+                def handler(request):
+                    body = json.dumps(quote_for_request(request)).encode()
+                    headers = {} if media_type is None else {"Content-Type": media_type}
+                    return httpx.Response(200, headers=headers, stream=QuoteBodyStream([body]))
+
+                mock_handler = Mock(side_effect=handler)
+                with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(mock_handler):
+                    result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json()["status"], "quote_only")
+                self.assertEqual(mock_handler.call_args.args[0].headers["Accept"], "application/json")
+
     def test_upstream_http_error_closes_stream_without_reading_body(self):
         stream = QuoteBodyStream([b"private upstream error"])
         handler = Mock(return_value=httpx.Response(503, stream=stream))
