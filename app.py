@@ -369,7 +369,27 @@ class AlertPayload(BaseModel):
             raise ValueError("MT5 symbol must not contain control characters, line separators or invalid Unicode.")
         return self
 
-@app.post("/webhook", dependencies=[Depends(get_api_key)])
+class WebhookError(BaseModel):
+    detail: str
+
+
+@app.post(
+    "/webhook",
+    dependencies=[Depends(get_api_key)],
+    responses={
+        200: {"description": (
+            "Acknowledged: simulated, quote_only, success, partially_executed, or "
+            "execution_unknown. Reconcile partial or unknown executions before retrying."
+        )},
+        400: {"model": WebhookError, "description": "Request body could not be parsed."},
+        403: {"model": WebhookError, "description": "Missing, invalid or ambiguous webhook key."},
+        408: {"model": WebhookError, "description": "Webhook body read timed out."},
+        413: {"model": WebhookError, "description": "Webhook body exceeds the upload limit."},
+        415: {"model": WebhookError, "description": "Unsupported webhook media type or content encoding."},
+        500: {"model": WebhookError, "description": "Adapter request failed; inspect local diagnostics."},
+        503: {"model": WebhookError, "description": "Webhook authentication is not configured correctly."},
+    },
+)
 async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
                        raw_slippage: Decimal | None = Depends(validate_raw_json)):
     if payload.engine == "mt5":

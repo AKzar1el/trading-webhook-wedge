@@ -87,6 +87,25 @@ class WebhookTests(unittest.TestCase):
     def test_health_is_available_without_key(self):
         self.assertEqual(self.client.get("/health").json(), {"status": "online"})
 
+    def test_openapi_documents_webhook_outcomes_and_authentication(self):
+        schema = self.client.get("/openapi.json").json()
+        operation = schema["paths"]["/webhook"]["post"]
+        responses = operation["responses"]
+        self.assertIn("422", responses)
+        for status in ("400", "403", "408", "413", "415", "500", "503"):
+            with self.subTest(status=status):
+                self.assertEqual(responses[status]["content"]["application/json"]["schema"], {
+                    "$ref": "#/components/schemas/WebhookError"
+                })
+        error_schema = schema["components"]["schemas"]["WebhookError"]
+        self.assertEqual(error_schema["properties"]["detail"]["type"], "string")
+        self.assertIn("detail", error_schema["required"])
+        for status in ("simulated", "quote_only", "success", "partially_executed", "execution_unknown"):
+            self.assertIn(status, responses["200"]["description"])
+        self.assertIn("Reconcile", responses["200"]["description"])
+        self.assertEqual(operation["security"], [{"APIKeyHeader": []}])
+        self.assertEqual(schema["components"]["securitySchemes"]["APIKeyHeader"]["name"], "X-Wedge-Key")
+
     def test_operational_responses_are_not_cacheable(self):
         # A cached readiness result can conceal a configuration failure, and
         # webhook responses may contain execution details.
