@@ -10,6 +10,7 @@ WSOL_MINT = "So11111111111111111111111111111111111111112"
 MAX_SAFE_RAW_AMOUNT = 2**53 - 1
 QUOTE_TIMEOUT_SECONDS = 5.0
 MAX_QUOTE_BODY_BYTES = 256 * 1024
+MAX_QUOTE_JSON_DEPTH = 64
 
 
 def is_valid_raw_amount(amount: object) -> bool:
@@ -47,6 +48,17 @@ def _unique_quote_object(pairs):
     return result
 
 
+def _validate_quote_depth(quote):
+    # Leave ample recursion headroom for the HTTP response envelope and encoder.
+    pending = [(quote, 1)]
+    while pending:
+        container, depth = pending.pop()
+        if depth > MAX_QUOTE_JSON_DEPTH:
+            raise RuntimeError("Solana quote exceeds the JSON nesting limit.")
+        children = container.values() if isinstance(container, dict) else container
+        pending.extend((child, depth + 1) for child in children if isinstance(child, (dict, list)))
+
+
 def _validate_quote(quote, input_mint, output_mint, amount, slippage_bps):
     # HTTP success alone does not establish that a quote matches this request.
     if (
@@ -82,6 +94,7 @@ def _validate_quote(quote, input_mint, output_mint, amount, slippage_bps):
         or not minimum <= int(threshold) <= output_amount
     ):
         raise RuntimeError("Solana quote has an invalid minimum output threshold.")
+    _validate_quote_depth(quote)
     try:
         json.dumps(quote, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except (ValueError, TypeError, OverflowError, RecursionError) as exc:

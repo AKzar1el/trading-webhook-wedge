@@ -995,6 +995,28 @@ class WebhookTests(unittest.TestCase):
                     self.assertEqual(result.json(), {"detail": "Solana request failed."})
                     self.assertEqual(self.notification.await_args.args[0], "Solana Request Failed")
 
+    def test_quote_nesting_is_bounded_before_response_serialization(self):
+        for prefix, suffix in (("[", "]"), ('{"child":', "}")):
+            for depth in (63, 64, 970):
+                with self.subTest(container=prefix, depth=depth):
+                    def handler(request):
+                        body = json.dumps(quote_for_request(request))[:-1]
+                        body += ',"metadata":' + prefix * depth + '"private-value"' + suffix * depth + "}"
+                        return httpx.Response(200, content=body.encode())
+
+                    self.notification.reset_mock()
+                    with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+                        result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+                    if depth == 63:  # Root object plus 63 nested containers.
+                        self.assertEqual(result.status_code, 200, result.text)
+                        self.assertEqual(result.json()["status"], "quote_only")
+                        self.assertEqual(self.notification.await_args.args[0], "Quote Retrieved (No Trade Executed)")
+                    else:
+                        self.assertEqual(result.status_code, 500, result.text)
+                        self.assertEqual(result.json(), {"detail": "Solana request failed."})
+                        self.assertEqual(self.notification.await_args.args[0], "Solana Request Failed")
+                        self.assertNotIn("private-value", str(self.notification.await_args))
+
     def test_slow_upstream_quote_is_cancelled_and_reported_as_failure(self):
         cancelled = Mock()
 
