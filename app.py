@@ -96,6 +96,18 @@ class WebhookBodyLimitMiddleware:
             await JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})(scope, receive, send)
             return
 
+        # The webhook accepts only uncompressed JSON. Do not read bodies whose
+        # declared encoding is unsupported or ambiguous.
+        encodings = headers.getlist("content-encoding")
+        if encodings and (len(encodings) != 1 or encodings[0].strip(" \t").lower() != "identity"):
+            response = JSONResponse(
+                status_code=415,
+                content={"detail": "Unsupported webhook content encoding."},
+                headers={"Accept-Encoding": "identity"},
+            )
+            await response(scope, receive, send)
+            return
+
         try:
             # A declared oversize upload needs no body read; smaller or missing
             # declarations never replace the limit on actual bytes received.

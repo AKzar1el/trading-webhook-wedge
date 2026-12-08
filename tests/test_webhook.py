@@ -224,6 +224,42 @@ class WebhookTests(unittest.TestCase):
                     downstream.assert_not_awaited()
                     self.assertEqual(send.await_args_list[0].args[0]["status"], expected_status)
 
+    def test_unsupported_webhook_encoding_is_rejected_without_receiving_bytes(self):
+        encodings = ([b"gzip"], [b"br"], [b""], [b"identity, gzip"], [b"identity", b"identity"])
+        for values in encodings:
+            for key, configured_key, expected in (
+                (b"unit-test-only", "unit-test-only", 415),
+                (b"wrong", "unit-test-only", 403),
+                (b"unit-test-only", "", 503),
+            ):
+                with self.subTest(encodings=values, expected=expected), patch.object(webhook, "API_KEY", configured_key):
+                    downstream = AsyncMock()
+                    middleware = webhook.WebhookBodyLimitMiddleware(downstream)
+                    receive = AsyncMock(side_effect=AssertionError("Body must not be read"))
+                    send = AsyncMock()
+                    asyncio.run(middleware({
+                        "type": "http", "method": "POST", "path": "/webhook",
+                        "headers": [(b"x-wedge-key", key)]
+                        + [(b"content-encoding", value) for value in values],
+                    }, receive, send))
+                    receive.assert_not_awaited()
+                    downstream.assert_not_awaited()
+                    start = send.await_args_list[0].args[0]
+                    self.assertEqual(start["status"], expected)
+                    self.assertIn((b"cache-control", b"no-store"), start["headers"])
+                    if expected == 415:
+                        self.assertIn((b"accept-encoding", b"identity"), start["headers"])
+                        self.assertEqual(json.loads(send.await_args_list[1].args[0]["body"]), {
+                            "detail": "Unsupported webhook content encoding."
+                        })
+
+    def test_identity_webhook_encoding_remains_compatible(self):
+        for headers in (self.headers, {**self.headers, "Content-Encoding": "Identity"}):
+            with self.subTest(headers=headers):
+                response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=headers)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["status"], "simulated")
+
     def test_streamed_oversized_body_stops_at_limit_without_content_length(self):
         downstream = AsyncMock()
         middleware = webhook.WebhookBodyLimitMiddleware(downstream)

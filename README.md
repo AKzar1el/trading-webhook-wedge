@@ -87,6 +87,8 @@ Webhook authentication is checked before reading the request body. Missing, inva
 
 After authentication, a single valid `Content-Length` larger than 16,384 bytes is rejected immediately with HTTP 413, without waiting for any body bytes. The streamed byte limit still applies regardless of missing, smaller, or ambiguous length declarations; a sender cannot bypass the limit by understating its upload size. HTTP framing validation remains the responsibility of the server and reverse proxy.
 
+Send uncompressed JSON without a `Content-Encoding` header (a single case-insensitive `identity` value is also accepted). Unsupported, empty, repeated or combined content encodings return HTTP 415 with `Accept-Encoding: identity` after authentication and before any body bytes are read. The webhook does not decompress requests.
+
 Unrelated POST routes are handled by the router without buffering their request bodies; unknown paths return HTTP 404 and unsupported methods return HTTP 405. The application-level upload limit applies to webhook routes, not future unrelated upload endpoints.
 
 Webhook symbols containing control characters (including NUL, tabs and line breaks), Unicode line or paragraph separators, explicit bidirectional formatting controls, or invalid Unicode are rejected before whitespace normalization or adapter dispatch, even at the beginning or end of the identifier. This keeps symbols from injecting lines or changing the display direction of alerts. Ordinary surrounding spaces are still trimmed, and broker-specific suffixes, punctuation, ordinary Unicode letters and internal spaces remain supported for MT5. The MT5 executor also rejects malformed symbols when called directly, including in simulation mode.
