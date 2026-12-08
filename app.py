@@ -36,6 +36,9 @@ class _InvalidWebhookFraming(Exception):
 
 
 def _declared_webhook_length(headers: Headers) -> int | None:
+    # Webhooks require a complete representation, not a partial upload.
+    if "content-range" in headers:
+        raise _InvalidWebhookFraming()
     lengths = headers.getlist("content-length")
     transfers = headers.getlist("transfer-encoding")
     # ASGI removes chunk framing, but unsupported or ambiguous transfer codings

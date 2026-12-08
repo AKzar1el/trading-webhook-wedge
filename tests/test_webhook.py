@@ -454,6 +454,10 @@ class WebhookTests(unittest.TestCase):
             [(b"transfer-encoding", b"chunked; foo=bar")],
             [(b"transfer-encoding", b"chunked"), (b"transfer-encoding", b"chunked")],
             [(b"content-length", b"1"), (b"transfer-encoding", b"")],
+            [(b"content-range", b"bytes 0-63/1000")],
+            [(b"content-range", b"")],
+            [(b"content-range", b"bytes 0-63/1000"), (b"content-range", b"bytes 0-63/1000")],
+            [(b"content-range", b"bytes 0-63/1000"), (b"content-length", b"64")],
         ):
             for key, expected_status in ((b"unit-test-only", 400), (b"wrong", 403)):
                 with self.subTest(framing=framing, key=key):
@@ -470,6 +474,22 @@ class WebhookTests(unittest.TestCase):
                         self.assertEqual(json.loads(send.await_args_list[1].args[0]["body"]), {
                             "detail": "Invalid webhook body framing."
                         })
+
+    def test_webhook_content_range_never_dispatches_even_valid_json(self):
+        with patch.object(webhook, "execute_mt5_order", return_value={"mock": True}) as mt5, patch.object(
+            webhook, "execute_solana_swap", new_callable=AsyncMock, return_value={"mock": True}
+        ) as solana:
+            for payload in (MT5_PAYLOAD, SOLANA_PAYLOAD):
+                with self.subTest(engine=payload["engine"]):
+                    response = self.client.post("/webhook", json=payload, headers={
+                        **self.headers, "Content-Range": "bytes 0-63/1000",
+                    })
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.json(), {"detail": "Invalid webhook body framing."})
+                    self.assertEqual(response.headers["cache-control"], "no-store")
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            self.notification.assert_not_awaited()
 
     def test_declared_length_must_match_complete_webhook_body(self):
         body = json.dumps({**MT5_PAYLOAD, "symbol": "EURUSD.\u00e9"}, ensure_ascii=False).encode("utf-8")
