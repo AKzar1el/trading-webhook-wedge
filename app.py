@@ -35,9 +35,16 @@ class _InvalidWebhookFraming(Exception):
 
 def _declared_webhook_length(headers: Headers) -> int | None:
     lengths = headers.getlist("content-length")
+    transfers = headers.getlist("transfer-encoding")
+    # ASGI removes chunk framing, but unsupported or ambiguous transfer codings
+    # must not reach the JSON parser even when Content-Length is absent.
+    if transfers and (
+        lengths or len(transfers) != 1 or transfers[0].strip(" \t").lower() != "chunked"
+    ):
+        raise _InvalidWebhookFraming()
     if not lengths:
         return None
-    if len(lengths) != 1 or "transfer-encoding" in headers:
+    if len(lengths) != 1:
         raise _InvalidWebhookFraming()
     value = lengths[0].strip(" \t")
     if not value.isascii() or not value.isdecimal():

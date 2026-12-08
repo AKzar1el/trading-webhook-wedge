@@ -399,6 +399,14 @@ class WebhookTests(unittest.TestCase):
             [(b"content-length", b"1"), (b"content-length", b"1")],
             [(b"content-length", b"1"), (b"content-length", b"16385")],
             [(b"content-length", b"1"), (b"transfer-encoding", b"chunked")],
+            [(b"transfer-encoding", b"")],
+            [(b"transfer-encoding", b"identity")],
+            [(b"transfer-encoding", b"gzip")],
+            [(b"transfer-encoding", b"gzip, chunked")],
+            [(b"transfer-encoding", b"chunked, chunked")],
+            [(b"transfer-encoding", b"chunked; foo=bar")],
+            [(b"transfer-encoding", b"chunked"), (b"transfer-encoding", b"chunked")],
+            [(b"content-length", b"1"), (b"transfer-encoding", b"")],
         ):
             for key, expected_status in ((b"unit-test-only", 400), (b"wrong", 403)):
                 with self.subTest(framing=framing, key=key):
@@ -439,12 +447,15 @@ class WebhookTests(unittest.TestCase):
 
     def test_chunked_webhook_without_content_length_is_accepted(self):
         body = json.dumps(MT5_PAYLOAD).encode("utf-8")
-        with patch.object(webhook, "execute_mt5_order", return_value={"mock": True}) as execute:
-            response = self.client.post("/webhook", content=iter((body[:10], body[10:])), headers={
-                **self.headers, "Content-Type": "application/json", "Transfer-Encoding": "chunked",
-            })
-            self.assertEqual(response.status_code, 200)
-            execute.assert_called_once()
+        for encoding in ("chunked", "Chunked", "\tCHUNKED "):
+            with self.subTest(encoding=encoding), patch.object(
+                webhook, "execute_mt5_order", return_value={"mock": True}
+            ) as execute:
+                response = self.client.post("/webhook", content=iter((body[:10], body[10:])), headers={
+                    **self.headers, "Content-Type": "application/json", "Transfer-Encoding": encoding,
+                })
+                self.assertEqual(response.status_code, 200)
+                execute.assert_called_once()
 
     def test_streamed_valid_body_reaches_downstream_unchanged(self):
         async def downstream(scope, receive, send):
