@@ -417,6 +417,26 @@ class WebhookTests(unittest.TestCase):
                 downstream.assert_not_awaited()
                 self.assertEqual(send.await_args_list[0].args[0]["status"], 413)
 
+    def test_streamed_body_rejects_understated_length_without_waiting_for_more(self):
+        for declared_length, chunks in ((b"0", [b"a"]), (b"3", [b"abc", b"d"])):
+            with self.subTest(declared_length=declared_length):
+                downstream, send = AsyncMock(), AsyncMock()
+                receive = AsyncMock(side_effect=[
+                    *({"type": "http.request", "body": chunk, "more_body": True} for chunk in chunks),
+                    AssertionError("Must not read after detecting invalid framing"),
+                ])
+                asyncio.run(webhook.WebhookBodyLimitMiddleware(downstream)({
+                    "type": "http", "method": "POST", "path": "/webhook",
+                    "headers": [(b"x-wedge-key", b"unit-test-only"), (b"content-length", declared_length)],
+                }, receive, send))
+                self.assertEqual(receive.await_count, len(chunks))
+                downstream.assert_not_awaited()
+                self.assertEqual(send.await_args_list[0].args[0]["status"], 400)
+                self.assertIn((b"cache-control", b"no-store"), send.await_args_list[0].args[0]["headers"])
+                self.assertEqual(json.loads(send.await_args_list[1].args[0]["body"]), {
+                    "detail": "Invalid webhook body framing."
+                })
+
     def test_invalid_framing_is_rejected_before_receiving_bytes(self):
         for framing in (
             [(b"content-length", b"invalid")],
@@ -491,17 +511,19 @@ class WebhookTests(unittest.TestCase):
             })
             self.assertEqual(await receive(), {"type": "http.disconnect"})
 
-        middleware = webhook.WebhookBodyLimitMiddleware(downstream)
-        receive = AsyncMock(side_effect=[
-            {"type": "http.request", "body": b"abc\xc3", "more_body": True},
-            {"type": "http.request", "body": b"\xa9def", "more_body": False},
-            {"type": "http.disconnect"},
-        ])
-        asyncio.run(middleware({
-            "type": "http", "method": "POST", "path": "/webhook",
-            "headers": [(b"x-wedge-key", b"unit-test-only")],
-        }, receive, AsyncMock()))
-        self.assertEqual(receive.await_count, 3)
+        for framing in ([], [(b"content-length", b"8")]):
+            with self.subTest(framing=framing):
+                middleware = webhook.WebhookBodyLimitMiddleware(downstream)
+                receive = AsyncMock(side_effect=[
+                    {"type": "http.request", "body": b"abc\xc3", "more_body": True},
+                    {"type": "http.request", "body": b"\xa9def", "more_body": False},
+                    {"type": "http.disconnect"},
+                ])
+                asyncio.run(middleware({
+                    "type": "http", "method": "POST", "path": "/webhook",
+                    "headers": [(b"x-wedge-key", b"unit-test-only")] + framing,
+                }, receive, AsyncMock()))
+                self.assertEqual(receive.await_count, 3)
 
     def test_slow_streamed_body_times_out_before_dispatch(self):
         downstream = AsyncMock()

@@ -77,7 +77,7 @@ class WebhookBodyLimitMiddleware:
     def __init__(self, app: ASGIApp):
         self.app = app
 
-    async def _read_body(self, receive: Receive) -> bytes | None:
+    async def _read_body(self, receive: Receive, declared_length: int | None) -> bytes | None:
         body = bytearray()
         while True:
             message = await receive()
@@ -86,6 +86,8 @@ class WebhookBodyLimitMiddleware:
             chunk = message.get("body", b"")
             if len(chunk) > MAX_WEBHOOK_BODY_BYTES - len(body):
                 raise _WebhookBodyTooLarge()
+            if declared_length is not None and len(chunk) > declared_length - len(body):
+                raise _InvalidWebhookFraming()
             body.extend(chunk)
             if not message.get("more_body", False):
                 return bytes(body)
@@ -147,7 +149,9 @@ class WebhookBodyLimitMiddleware:
             # Validate framing before reading, while independently limiting actual bytes.
             declared_length = _declared_webhook_length(headers)
             # One deadline for the entire body, not a fresh timeout per chunk.
-            buffered = await asyncio.wait_for(self._read_body(receive), timeout=WEBHOOK_BODY_TIMEOUT_SECONDS)
+            buffered = await asyncio.wait_for(
+                self._read_body(receive, declared_length), timeout=WEBHOOK_BODY_TIMEOUT_SECONDS
+            )
             if buffered is not None and declared_length is not None and len(buffered) != declared_length:
                 raise _InvalidWebhookFraming()
         except _InvalidWebhookFraming:
