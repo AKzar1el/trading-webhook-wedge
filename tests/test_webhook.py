@@ -87,6 +87,44 @@ class WebhookTests(unittest.TestCase):
     def test_health_is_available_without_key(self):
         self.assertEqual(self.client.get("/health").json(), {"status": "online"})
 
+    def test_operational_responses_are_not_cacheable(self):
+        # A cached readiness result can conceal a configuration failure, and
+        # webhook responses may contain execution details.
+        for root_path in ("", "/edge"):
+            with self.subTest(root_path=root_path), TestClient(webhook.app, root_path=root_path) as client:
+                for path in ("/health", "/ready"):
+                    response = client.get(root_path + path)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.headers.get("cache-control"), "no-store")
+                with patch.object(webhook, "API_KEY", ""):
+                    response = client.get(root_path + "/ready")
+                    self.assertEqual(response.status_code, 503)
+                    self.assertEqual(response.headers.get("cache-control"), "no-store")
+                    response = client.post(root_path + "/webhook", json=MT5_PAYLOAD, headers=self.headers)
+                    self.assertEqual(response.status_code, 503)
+                    self.assertEqual(response.headers.get("cache-control"), "no-store")
+
+                for body, headers, expected in (
+                    (MT5_PAYLOAD, self.headers, 200),
+                    (SOLANA_PAYLOAD, self.headers, 200),
+                    (MT5_PAYLOAD, {}, 403),
+                    ({}, self.headers, 422),
+                ):
+                    response = client.post(root_path + "/webhook", json=body, headers=headers)
+                    self.assertEqual(response.status_code, expected)
+                    self.assertEqual(response.headers.get("cache-control"), "no-store")
+                response = client.post(
+                    root_path + "/webhook", content=b"x" * (webhook.MAX_WEBHOOK_BODY_BYTES + 1),
+                    headers=self.headers,
+                )
+                self.assertEqual(response.status_code, 413)
+                self.assertEqual(response.headers.get("cache-control"), "no-store")
+                with patch.object(webhook, "execute_mt5_order", side_effect=RuntimeError("test failure")):
+                    response = client.post(root_path + "/webhook", json=MT5_PAYLOAD, headers=self.headers)
+                    self.assertEqual(response.status_code, 500)
+                    self.assertEqual(response.headers.get("cache-control"), "no-store")
+                self.assertNotIn("cache-control", client.get(root_path + "/openapi.json").headers)
+
     def test_readiness_distinguishes_liveness_from_auth_configuration(self):
         with patch.object(webhook, "execute_mt5_order") as mt5, \
                 patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:

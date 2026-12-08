@@ -13,7 +13,7 @@ from fastapi.security.api_key import APIKeyHeader
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import Literal
 from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 # Import executors
@@ -42,7 +42,7 @@ def _declared_body_too_large(headers: Headers) -> bool:
 
 
 class WebhookBodyLimitMiddleware:
-    """Bound POST body size and read time before adapter dispatch."""
+    """Bound webhook uploads and prevent caching operational responses."""
 
     def __init__(self, app: ASGIApp):
         self.app = app
@@ -61,7 +61,7 @@ class WebhookBodyLimitMiddleware:
                 return bytes(body)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
-        if scope["type"] != "http" or scope["method"] != "POST":
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
 
@@ -69,8 +69,22 @@ class WebhookBodyLimitMiddleware:
         root_path = scope.get("root_path", "")
         if root_path and path.startswith(root_path + "/"):
             path = path[len(root_path):]
-        if path not in ("/webhook", "/webhook/"):
-            # Let routing reject unrelated POSTs without waiting for their bodies.
+        is_webhook = scope["method"] == "POST" and path in ("/webhook", "/webhook/")
+        is_probe = scope["method"] in ("GET", "HEAD") and path in (
+            "/health", "/health/", "/ready", "/ready/"
+        )
+        if is_webhook or is_probe:
+            original_send = send
+
+            async def send_no_store(message):
+                if message["type"] == "http.response.start":
+                    MutableHeaders(scope=message)["Cache-Control"] = "no-store"
+                await original_send(message)
+
+            send = send_no_store
+
+        if not is_webhook:
+            # Leave other requests to routing without buffering their bodies.
             await self.app(scope, receive, send)
             return
 
