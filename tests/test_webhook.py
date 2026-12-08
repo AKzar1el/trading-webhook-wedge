@@ -87,8 +87,28 @@ class WebhookTests(unittest.TestCase):
     def test_health_is_available_without_key(self):
         self.assertEqual(self.client.get("/health").json(), {"status": "online"})
 
+    def test_webhook_trailing_slash_dispatches_without_redirect(self):
+        for root_path in ("", "/edge"):
+            with self.subTest(root_path=root_path), TestClient(
+                webhook.app, root_path=root_path, follow_redirects=False
+            ) as client, patch.object(webhook, "execute_mt5_order", return_value={"mock": True}) as executor:
+                path = root_path + "/webhook/"
+                response = client.post(path, json=MT5_PAYLOAD)
+                self.assertEqual(response.status_code, 403)
+                response = client.post(path, content=b"x" * (webhook.MAX_WEBHOOK_BODY_BYTES + 1), headers=self.headers)
+                self.assertEqual(response.status_code, 413)
+                executor.assert_not_called()
+
+                response = client.post(path, json=MT5_PAYLOAD, headers=self.headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["status"], "simulated")
+                self.assertEqual(response.headers.get("cache-control"), "no-store")
+                self.assertNotIn("location", response.headers)
+                executor.assert_called_once_with(symbol="EURUSD", action="buy", volume=0.1, magic=123456)
+
     def test_openapi_documents_webhook_outcomes_and_authentication(self):
         schema = self.client.get("/openapi.json").json()
+        self.assertNotIn("/webhook/", schema["paths"])
         operation = schema["paths"]["/webhook"]["post"]
         responses = operation["responses"]
         self.assertIn("422", responses)

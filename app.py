@@ -424,6 +424,8 @@ class WebhookError(BaseModel):
     detail: str
 
 
+# Accept both URL spellings directly; webhook senders may not follow redirects.
+@app.post("/webhook/", dependencies=[Depends(get_api_key)], include_in_schema=False)
 @app.post(
     "/webhook",
     dependencies=[Depends(get_api_key)],
