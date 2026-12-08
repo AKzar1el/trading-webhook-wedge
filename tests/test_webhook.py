@@ -354,6 +354,33 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "simulated")
 
+    def test_webhook_rejects_excessive_json_depth_before_dispatch(self):
+        headers = {**self.headers, "Content-Type": "application/json"}
+        with patch.object(webhook, "execute_mt5_order") as mt5, patch.object(
+            webhook, "execute_solana_swap", new_callable=AsyncMock
+        ) as solana:
+            for opening, closing in (("[", "]"), ('{"a":', "}")):
+                for depth in (64, 65, 1100):
+                    with self.subTest(opening=opening, depth=depth):
+                        body = json.dumps(MT5_PAYLOAD)[:-1] + ',"extra":' + opening * depth + '"private"' + closing * depth + "}"
+                        response = self.client.post("/webhook", content=body, headers=headers)
+                        self.assertEqual(response.status_code, 400)
+                        self.assertEqual(response.json(), {"detail": "Webhook JSON exceeds 64 nesting levels."})
+                        self.assertEqual(response.headers["cache-control"], "no-store")
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            self.notification.assert_not_awaited()
+
+    def test_webhook_depth_boundary_and_escaped_strings(self):
+        headers = {**self.headers, "Content-Type": "application/json"}
+        nested = json.dumps(MT5_PAYLOAD)[:-1] + ',"extra":' + "[" * 63 + "0" + "]" * 63 + "}"
+        response = self.client.post("/webhook", content=nested, headers=headers)
+        self.assertEqual(response.status_code, 422)  # Normal extra-field validation.
+        symbol = 'EURUSD.\\"' + "[" * 70
+        response = self.client.post("/webhook", json={**MT5_PAYLOAD, "symbol": symbol}, headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "simulated")
+
     def test_streamed_oversized_body_stops_at_limit_without_content_length(self):
         downstream = AsyncMock()
         middleware = webhook.WebhookBodyLimitMiddleware(downstream)

@@ -95,6 +95,8 @@ Set `Content-Type: application/json` (JSON-suffixed application media types and 
 
 Encode webhook JSON as UTF-8 without a byte-order mark (BOM). UTF-16/32, invalid UTF-8, BOM-prefixed bodies and raw NUL bytes return HTTP 400 before adapter dispatch. Valid UTF-8 characters may span streamed chunks; ordinary JSON escapes remain supported.
 
+Webhook JSON is limited to 64 nested objects or arrays, counting the root container as level one. Deeper bodies return HTTP 400 before JSON decoding or adapter dispatch. Brackets and braces inside JSON strings do not count toward the limit.
+
 Unrelated POST routes are handled by the router without buffering their request bodies; unknown paths return HTTP 404 and unsupported methods return HTTP 405. The application-level upload limit applies to webhook routes, not future unrelated upload endpoints.
 
 Webhook symbols containing control characters (including NUL, tabs and line breaks), Unicode line or paragraph separators, explicit bidirectional formatting controls, or invalid Unicode are rejected before whitespace normalization or adapter dispatch, even at the beginning or end of the identifier. This keeps symbols from injecting lines or changing the display direction of alerts. Ordinary surrounding spaces are still trimmed, and broker-specific suffixes, punctuation, ordinary Unicode letters and internal spaces remain supported for MT5. The MT5 executor also rejects malformed symbols when called directly, including in simulation mode.
