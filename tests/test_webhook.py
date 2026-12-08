@@ -260,6 +260,48 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json()["status"], "simulated")
 
+    def test_unsupported_webhook_media_types_are_rejected_without_receiving_bytes(self):
+        media_types = (
+            [b"text/plain"], [b"application/xml"], [b""],
+            [b"application/json", b"application/json"],
+            [b"application/json", b"text/plain"],
+            [b"application/json, text/plain"],
+            [b"application/json; charset=utf-8, text/plain"],
+        )
+        for values in media_types:
+            for key, configured_key, expected in (
+                (b"unit-test-only", "unit-test-only", 415),
+                (b"wrong", "unit-test-only", 403),
+                (b"unit-test-only", "", 503),
+            ):
+                with self.subTest(media_types=values, expected=expected), patch.object(webhook, "API_KEY", configured_key):
+                    downstream = AsyncMock()
+                    receive = AsyncMock(side_effect=AssertionError("Body must not be read"))
+                    send = AsyncMock()
+                    asyncio.run(webhook.WebhookBodyLimitMiddleware(downstream)({
+                        "type": "http", "method": "POST", "path": "/webhook",
+                        "headers": [(b"x-wedge-key", key)]
+                        + [(b"content-type", value) for value in values],
+                    }, receive, send))
+                    receive.assert_not_awaited()
+                    downstream.assert_not_awaited()
+                    start = send.await_args_list[0].args[0]
+                    self.assertEqual(start["status"], expected)
+                    self.assertIn((b"cache-control", b"no-store"), start["headers"])
+                    if expected == 415:
+                        self.assertEqual(json.loads(send.await_args_list[1].args[0]["body"]), {
+                            "detail": "Unsupported webhook media type."
+                        })
+
+    def test_json_webhook_media_types_remain_compatible(self):
+        for media_type in ("application/json", "Application/JSON; charset=utf-8",
+                           "application/vnd.wedge+json"):
+            with self.subTest(media_type=media_type):
+                headers = {**self.headers, "Content-Type": media_type}
+                response = self.client.post("/webhook", content=json.dumps(MT5_PAYLOAD), headers=headers)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["status"], "simulated")
+
     def test_streamed_oversized_body_stops_at_limit_without_content_length(self):
         downstream = AsyncMock()
         middleware = webhook.WebhookBodyLimitMiddleware(downstream)

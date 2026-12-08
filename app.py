@@ -3,6 +3,7 @@ import os
 import hmac
 import json
 import logging
+import re
 from contextvars import ContextVar
 from decimal import Decimal, DecimalException
 import httpx
@@ -39,6 +40,18 @@ def _declared_body_too_large(headers: Headers) -> bool:
     digits = value.lstrip("0")
     maximum = str(MAX_WEBHOOK_BODY_BYTES)
     return len(digits) > len(maximum) or (len(digits) == len(maximum) and digits > maximum)
+
+
+def _unsupported_webhook_media_type(headers: Headers) -> bool:
+    values = headers.getlist("content-type")
+    if not values:
+        # Preserve the framework's existing handling of an absent header.
+        return False
+    if len(values) != 1 or "," in values[0]:
+        return True
+    media_type = values[0].partition(";")[0].strip(" \t").lower()
+    # Match the JSON media types understood by the downstream framework.
+    return re.fullmatch(r"application/(?:json|[!#$%&'*+.^_`|~0-9a-z-]+\+json)", media_type) is None
 
 
 class WebhookBodyLimitMiddleware:
@@ -105,6 +118,11 @@ class WebhookBodyLimitMiddleware:
                 content={"detail": "Unsupported webhook content encoding."},
                 headers={"Accept-Encoding": "identity"},
             )
+            await response(scope, receive, send)
+            return
+
+        if _unsupported_webhook_media_type(headers):
+            response = JSONResponse(status_code=415, content={"detail": "Unsupported webhook media type."})
             await response(scope, receive, send)
             return
 

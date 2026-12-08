@@ -89,6 +89,8 @@ After authentication, a single valid `Content-Length` larger than 16,384 bytes i
 
 Send uncompressed JSON without a `Content-Encoding` header (a single case-insensitive `identity` value is also accepted). Unsupported, empty, repeated or combined content encodings return HTTP 415 with `Accept-Encoding: identity` after authentication and before any body bytes are read. The webhook does not decompress requests.
 
+Set `Content-Type: application/json` (JSON-suffixed application media types and ordinary parameters such as `charset=utf-8` are also accepted). Explicitly non-JSON, empty, repeated or comma-containing Content-Type headers return HTTP 415 after authentication and before the body is read. An absent header retains the framework's default handling; always set the header for compatibility.
+
 Unrelated POST routes are handled by the router without buffering their request bodies; unknown paths return HTTP 404 and unsupported methods return HTTP 405. The application-level upload limit applies to webhook routes, not future unrelated upload endpoints.
 
 Webhook symbols containing control characters (including NUL, tabs and line breaks), Unicode line or paragraph separators, explicit bidirectional formatting controls, or invalid Unicode are rejected before whitespace normalization or adapter dispatch, even at the beginning or end of the identifier. This keeps symbols from injecting lines or changing the display direction of alerts. Ordinary surrounding spaces are still trimmed, and broker-specific suffixes, punctuation, ordinary Unicode letters and internal spaces remain supported for MT5. The MT5 executor also rejects malformed symbols when called directly, including in simulation mode.
