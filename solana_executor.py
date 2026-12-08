@@ -104,8 +104,10 @@ async def _fetch_quote(url, params):
     async with httpx.AsyncClient() as client:
         async with client.stream("GET", url, params=params, headers={"Accept-Encoding": "identity"}) as response:
             response.raise_for_status()
-            # Do not decompress untrusted data before enforcing the body limit.
-            if response.headers.get("content-encoding", "").strip().lower() not in ("", "identity"):
+            # Only absent or unambiguous identity encoding is supported.
+            # Reject malformed declarations before consuming any response bytes.
+            encodings = response.headers.get_list("content-encoding")
+            if encodings and (len(encodings) != 1 or encodings[0].strip(" \t").lower() != "identity"):
                 raise RuntimeError("Solana quote has unsupported content encoding.")
             if _declared_quote_too_large(response.headers):
                 raise RuntimeError("Solana quote exceeds the response body limit.")

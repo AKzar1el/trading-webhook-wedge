@@ -940,14 +940,30 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(result.json()["status"], "quote_only")
 
     def test_encoded_quote_is_rejected_without_reading_body(self):
-        stream = QuoteBodyStream([b"unread"])
-        handler = Mock(return_value=httpx.Response(200, headers={"Content-Encoding": "gzip"}, stream=stream))
-        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
-            result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
-        self.assertEqual(result.status_code, 500, result.text)
-        self.assertEqual(stream.read_count, 0)
-        self.assertTrue(stream.closed)
-        self.assertEqual(handler.call_args.args[0].headers["Accept-Encoding"], "identity")
+        for encodings in (["gzip"], [""], [" \t"], ["identity, identity"], ["identity", "identity"]):
+            with self.subTest(encodings=encodings):
+                stream = QuoteBodyStream([b"unread"])
+                headers = [("Content-Encoding", value) for value in encodings]
+                handler = Mock(return_value=httpx.Response(200, headers=headers, stream=stream))
+                with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+                    result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+                self.assertEqual(result.status_code, 500, result.text)
+                self.assertEqual(result.json(), {"detail": "Solana request failed."})
+                self.assertEqual(stream.read_count, 0)
+                self.assertTrue(stream.closed)
+                self.assertEqual(handler.call_args.args[0].headers["Accept-Encoding"], "identity")
+
+    def test_identity_quote_encoding_remains_compatible(self):
+        for headers in ({}, {"Content-Encoding": "identity"}, {"Content-Encoding": " IDENTITY "}):
+            with self.subTest(headers=headers):
+                def handler(request):
+                    body = json.dumps(quote_for_request(request)).encode()
+                    return httpx.Response(200, headers=headers, stream=QuoteBodyStream([body]))
+
+                with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+                    result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json()["status"], "quote_only")
 
     def test_upstream_http_error_closes_stream_without_reading_body(self):
         stream = QuoteBodyStream([b"private upstream error"])
