@@ -18,6 +18,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 # Import executors
+from json_limits import exceeds_json_depth
 from mt5_executor import MAX_MT5_MAGIC_NUMBER, MT5ExecutionUnknown, execute_mt5_order, has_invalid_symbol_characters, is_valid_mt5_symbol
 from solana_executor import WSOL_MINT, execute_solana_swap, is_valid_mint_address, is_valid_raw_amount
 
@@ -68,30 +69,6 @@ def _unsupported_webhook_media_type(headers: Headers) -> bool:
     media_type = values[0].partition(";")[0].strip(" \t").lower()
     # Match the JSON media types understood by the downstream framework.
     return re.fullmatch(r"application/(?:json|[!#$%&'*+.^_`|~0-9a-z-]+\+json)", media_type) is None
-
-
-def _exceeds_webhook_json_depth(text: str) -> bool:
-    # Bound nesting before FastAPI invokes a recursive JSON decoder. Ignore
-    # structural characters in quoted strings, including escaped quotes.
-    depth = 0
-    quoted = escaped = False
-    for char in text:
-        if quoted:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                quoted = False
-        elif char == '"':
-            quoted = True
-        elif char in "[{":
-            depth += 1
-            if depth > MAX_WEBHOOK_JSON_DEPTH:
-                return True
-        elif char in "]}":
-            depth -= 1
-    return False
 
 
 class WebhookBodyLimitMiddleware:
@@ -205,7 +182,7 @@ class WebhookBodyLimitMiddleware:
             await response(scope, receive, send)
             return
 
-        if _exceeds_webhook_json_depth(text):
+        if exceeds_json_depth(text, MAX_WEBHOOK_JSON_DEPTH):
             response = JSONResponse(status_code=400, content={
                 "detail": f"Webhook JSON exceeds {MAX_WEBHOOK_JSON_DEPTH} nesting levels."
             })

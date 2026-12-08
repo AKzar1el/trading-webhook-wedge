@@ -127,7 +127,7 @@ The quote client also requests JSON (`Accept: application/json`). An explicitly 
 
 Quote bodies must contain UTF-8 JSON without a byte-order mark. UTF-16, UTF-32, invalid UTF-8 and BOM-prefixed bodies are rejected with the same redacted HTTP 500 failure, even when the upstream declares a JSON media type. Valid UTF-8 characters may span streamed chunks.
 
-Quote JSON is limited to 64 nested object or array levels, counting the root object as level one. Deeper responses are rejected with the same redacted HTTP 500 failure before HTTP response serialization or success notification.
+Quote JSON is limited to 64 nested object or array levels, counting the root object as level one. Deeper responses are rejected before recursive JSON decoding with the same redacted HTTP 500 failure; braces and brackets in quoted strings do not count toward the limit.
 
 MT5 validates the selected tick price (ask for a buy, bid for a sell) before submitting an order. Missing, non-numeric, non-finite, zero, or negative prices cause a pre-submission failure. MT5 terminal shutdown failures are logged separately and do not replace a confirmed order result or the original execution error. Inspect local diagnostics if shutdown fails; do not assume an order was rejected solely because cleanup failed.
 

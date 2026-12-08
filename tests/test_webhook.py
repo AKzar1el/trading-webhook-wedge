@@ -1787,6 +1787,29 @@ class MT5ExecutorTests(unittest.TestCase):
 
 
 class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_excessive_quote_nesting_is_rejected_before_decoder(self):
+        for prefix, suffix in (("[", "]"), ('{"child":', "}")):
+            for depth in (64, 1100):
+                with self.subTest(container=prefix, depth=depth):
+                    body = ('{"metadata":' + prefix * depth + '0' + suffix * depth + '}').encode()
+                    stream = QuoteBodyStream([body[:17], body[17:]])
+                    with mock_quote_client(lambda request: httpx.Response(200, stream=stream)), patch.object(
+                        solana_executor.json, "loads", side_effect=AssertionError("Decoder must not be called")
+                    ) as decoder:
+                        with self.assertRaisesRegex(RuntimeError, "nesting limit"):
+                            await solana_executor._fetch_quote("https://example.test/quote", {})
+                    decoder.assert_not_called()
+                    self.assertTrue(stream.closed)
+
+    async def test_quote_depth_scanner_ignores_escaped_strings(self):
+        label = '"' + '[' * 100 + '\\' + '}' * 100
+        def handler(request):
+            return httpx.Response(200, json={**quote_for_request(request), "label": label})
+
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+            result = await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "buy", 1)
+        self.assertEqual(result["quote"]["label"], label)
+
     async def test_invalid_slippage_never_reaches_network_or_simulation(self):
         invalid = (True, False, "1", None, -0.01, 100.01, 10**400, float("nan"), float("inf"),
                    Decimal("NaN"), Decimal("sNaN"), Decimal("Infinity"), Decimal("-1e-1000"),

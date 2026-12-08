@@ -4,6 +4,7 @@ import json
 import re
 from decimal import Decimal
 import httpx
+from json_limits import exceeds_json_depth
 
 BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 WSOL_MINT = "So11111111111111111111111111111111111111112"
@@ -162,7 +163,10 @@ async def _fetch_quote(url, params):
                 raise RuntimeError("Solana quote does not match declared content length.")
             # Decode explicitly: json.loads(bytes) also auto-detects UTF-16/32
             # and strips a BOM, which are not part of our upstream JSON contract.
-            return json.loads(body.decode("utf-8"), object_pairs_hook=_unique_quote_object)
+            text = body.decode("utf-8")
+            if exceeds_json_depth(text, MAX_QUOTE_JSON_DEPTH):
+                raise RuntimeError("Solana quote exceeds the JSON nesting limit.")
+            return json.loads(text, object_pairs_hook=_unique_quote_object)
 
 
 async def execute_solana_swap(token_address: str, action: str, amount: float, slippage: int | float | Decimal = 1.0):
