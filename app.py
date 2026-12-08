@@ -308,9 +308,10 @@ async def validate_raw_json(request: Request) -> Decimal | None:
             "type": "json_invalid",
         }]) from None
 
-    if isinstance(raw, dict) and raw.get("engine") == "solana":
+    if isinstance(raw, dict) and raw.get("engine") in ("mt5", "solana"):
+        engine = raw["engine"]
         volume = raw.get("volume")
-        if isinstance(volume, Decimal) and volume != volume.to_integral_value():
+        if engine == "solana" and isinstance(volume, Decimal) and volume != volume.to_integral_value():
             raise HTTPException(status_code=422, detail=[{
                 "loc": ["body", "volume"],
                 "msg": "Solana volume must be an integer in raw input units",
@@ -322,11 +323,12 @@ async def validate_raw_json(request: Request) -> Decimal | None:
             if not 0 <= slippage <= 100:
                 raise HTTPException(status_code=422, detail=[{
                     "loc": ["body", "slippage"],
-                    "msg": "Solana slippage must be between 0 and 100 percent",
-                    "type": "solana_slippage_range",
+                    "msg": f"{'Solana' if engine == 'solana' else 'MT5'} slippage must be between 0 and 100 percent",
+                    "type": f"{engine}_slippage_range",
                 }])
-            # Preserve the original decimal instead of a rounded JSON float.
-            return slippage
+            # Only the Solana adapter uses slippage; preserve its original decimal.
+            if engine == "solana":
+                return slippage
     return None
 
 

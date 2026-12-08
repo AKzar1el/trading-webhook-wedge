@@ -906,6 +906,31 @@ class WebhookTests(unittest.TestCase):
             executor.assert_not_awaited()
             self.notification.assert_not_awaited()
 
+    def test_mt5_raw_slippage_cannot_round_out_of_range(self):
+        with patch.object(webhook, "execute_mt5_order") as executor:
+            for value in ("-1e-1000", "100.00000000000000000001"):
+                with self.subTest(value=value):
+                    body = json.dumps(MT5_PAYLOAD)[:-1] + ',"slippage":' + value + "}"
+                    response = self.client.post(
+                        "/webhook", content=body,
+                        headers={**self.headers, "Content-Type": "application/json"},
+                    )
+                    self.assertEqual(response.status_code, 422, response.text)
+                    self.assertEqual(response.json()["detail"][0]["loc"], ["body", "slippage"])
+            executor.assert_not_called()
+            self.notification.assert_not_awaited()
+
+    def test_mt5_exact_slippage_boundaries_remain_valid(self):
+        for value in ("0", "-0.0", "1e-1000", "100.0"):
+            with self.subTest(value=value):
+                body = json.dumps(MT5_PAYLOAD)[:-1] + ',"slippage":' + value + "}"
+                response = self.client.post(
+                    "/webhook", content=body,
+                    headers={**self.headers, "Content-Type": "application/json"},
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["status"], "simulated")
+
     def test_solana_raw_slippage_reaches_quote_without_rounding_up(self):
         handler = Mock(side_effect=lambda request: httpx.Response(200, json=quote_for_request(request)))
         cases = (
