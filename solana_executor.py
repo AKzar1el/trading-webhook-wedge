@@ -87,6 +87,19 @@ def _validate_quote(quote, input_mint, output_mint, amount, slippage_bps):
         raise RuntimeError("Solana quote cannot be rendered as valid JSON.") from exc
 
 
+def _declared_quote_too_large(headers: httpx.Headers) -> bool:
+    lengths = headers.get_list("content-length")
+    if len(lengths) != 1:
+        return False
+    value = lengths[0].strip(" \t")
+    if not value.isascii() or not value.isdecimal():
+        return False
+    # Compare digits without converting an arbitrarily large header to int.
+    digits = value.lstrip("0")
+    maximum = str(MAX_QUOTE_BODY_BYTES)
+    return len(digits) > len(maximum) or (len(digits) == len(maximum) and digits > maximum)
+
+
 async def _fetch_quote(url, params):
     async with httpx.AsyncClient() as client:
         async with client.stream("GET", url, params=params, headers={"Accept-Encoding": "identity"}) as response:
@@ -94,6 +107,8 @@ async def _fetch_quote(url, params):
             # Do not decompress untrusted data before enforcing the body limit.
             if response.headers.get("content-encoding", "").strip().lower() not in ("", "identity"):
                 raise RuntimeError("Solana quote has unsupported content encoding.")
+            if _declared_quote_too_large(response.headers):
+                raise RuntimeError("Solana quote exceeds the response body limit.")
             body = bytearray()
             async for chunk in response.aiter_bytes():
                 if len(chunk) > MAX_QUOTE_BODY_BYTES - len(body):

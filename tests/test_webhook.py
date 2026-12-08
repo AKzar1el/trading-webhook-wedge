@@ -805,10 +805,37 @@ class WebhookTests(unittest.TestCase):
         self.assertTrue(stream.closed)
         self.assertFalse(self.notification.await_args.kwargs["success"])
 
+    def test_declared_oversized_quote_is_rejected_without_reading_body(self):
+        for length in ("262145", "000262145", "9" * 5000):
+            with self.subTest(length=length[:16]):
+                stream = QuoteBodyStream([b"unread"])
+                handler = Mock(return_value=httpx.Response(
+                    200, headers={"Content-Length": length}, stream=stream,
+                ))
+                with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+                    result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+                self.assertEqual(result.status_code, 500)
+                self.assertEqual(result.json(), {"detail": "Solana request failed."})
+                self.assertEqual(stream.read_count, 0)
+                self.assertTrue(stream.closed)
+
+    def test_understated_quote_length_cannot_bypass_stream_limit(self):
+        stream = QuoteBodyStream([b" " * (256 * 1024 + 1), b"unread"])
+        handler = Mock(return_value=httpx.Response(
+            200, headers={"Content-Length": "1"}, stream=stream,
+        ))
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+            result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+        self.assertEqual(result.status_code, 500)
+        self.assertEqual(result.json(), {"detail": "Solana request failed."})
+        self.assertEqual(stream.read_count, 1)
+        self.assertTrue(stream.closed)
+
     def test_quote_at_response_size_limit_remains_valid(self):
         def handler(request):
             body = json.dumps(quote_for_request(request)).encode()
-            return httpx.Response(200, stream=QuoteBodyStream([body, b" " * (256 * 1024 - len(body))]))
+            return httpx.Response(200, headers={"Content-Length": "262144"},
+                                  stream=QuoteBodyStream([body, b" " * (256 * 1024 - len(body))]))
 
         with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
             result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)

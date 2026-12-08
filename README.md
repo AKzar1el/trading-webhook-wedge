@@ -109,7 +109,7 @@ HTTPX request logs are suppressed only within notification requests because Disc
 
 Experimental Solana quotes have a five-second overall asynchronous request deadline in addition to HTTPX's per-operation timeouts. A stalled request is cancelled and reported as a redacted HTTP 500 failure; no automatic retry or transaction submission occurs.
 
-Quote responses are streamed and limited to 256 KiB (262,144 bytes) before JSON parsing, even if the upstream server omits Content-Length. The adapter requests uncompressed responses and rejects other content encodings before reading the body to avoid unbounded decompression. Oversized or encoded responses fail with the same redacted HTTP 500 error; no partial quote is returned.
+Quote responses are streamed and limited to 256 KiB (262,144 bytes) before JSON parsing, even if the upstream server omits Content-Length. A single valid Content-Length above this limit is rejected before reading any response bytes; the actual streamed byte limit still applies regardless of smaller or ambiguous declarations. The adapter requests uncompressed responses and rejects other content encodings before reading the body to avoid unbounded decompression. Oversized or encoded responses fail with the same redacted HTTP 500 error; no partial quote is returned.
 
 MT5 validates the selected tick price (ask for a buy, bid for a sell) before submitting an order. Missing, non-numeric, non-finite, zero, or negative prices cause a pre-submission failure. MT5 terminal shutdown failures are logged separately and do not replace a confirmed order result or the original execution error. Inspect local diagnostics if shutdown fails; do not assume an order was rejected solely because cleanup failed.
 
