@@ -29,17 +29,25 @@ class _WebhookBodyTooLarge(Exception):
     pass
 
 
-def _declared_body_too_large(headers: Headers) -> bool:
+class _InvalidWebhookFraming(Exception):
+    pass
+
+
+def _declared_webhook_length(headers: Headers) -> int | None:
     lengths = headers.getlist("content-length")
-    if len(lengths) != 1:
-        return False
+    if not lengths:
+        return None
+    if len(lengths) != 1 or "transfer-encoding" in headers:
+        raise _InvalidWebhookFraming()
     value = lengths[0].strip(" \t")
     if not value.isascii() or not value.isdecimal():
-        return False
+        raise _InvalidWebhookFraming()
     # Compare decimal digits without converting an arbitrarily large header to int.
-    digits = value.lstrip("0")
+    digits = value.lstrip("0") or "0"
     maximum = str(MAX_WEBHOOK_BODY_BYTES)
-    return len(digits) > len(maximum) or (len(digits) == len(maximum) and digits > maximum)
+    if len(digits) > len(maximum) or (len(digits) == len(maximum) and digits > maximum):
+        raise _WebhookBodyTooLarge()
+    return int(digits)
 
 
 def _unsupported_webhook_media_type(headers: Headers) -> bool:
@@ -127,12 +135,16 @@ class WebhookBodyLimitMiddleware:
             return
 
         try:
-            # A declared oversize upload needs no body read; smaller or missing
-            # declarations never replace the limit on actual bytes received.
-            if _declared_body_too_large(headers):
-                raise _WebhookBodyTooLarge()
+            # Validate framing before reading, while independently limiting actual bytes.
+            declared_length = _declared_webhook_length(headers)
             # One deadline for the entire body, not a fresh timeout per chunk.
             buffered = await asyncio.wait_for(self._read_body(receive), timeout=WEBHOOK_BODY_TIMEOUT_SECONDS)
+            if buffered is not None and declared_length is not None and len(buffered) != declared_length:
+                raise _InvalidWebhookFraming()
+        except _InvalidWebhookFraming:
+            response = JSONResponse(status_code=400, content={"detail": "Invalid webhook body framing."})
+            await response(scope, receive, send)
+            return
         except _WebhookBodyTooLarge:
             response = JSONResponse(status_code=413, content={
                 "detail": f"Webhook body exceeds {MAX_WEBHOOK_BODY_BYTES} bytes."
@@ -395,7 +407,7 @@ class WebhookError(BaseModel):
             "Acknowledged: simulated, quote_only, success, partially_executed, or "
             "execution_unknown. Reconcile partial or unknown executions before retrying."
         )},
-        400: {"model": WebhookError, "description": "Request body could not be parsed or is not BOM-free UTF-8 JSON."},
+        400: {"model": WebhookError, "description": "Invalid body framing, JSON parse failure or unsupported JSON encoding."},
         403: {"model": WebhookError, "description": "Missing, invalid or ambiguous webhook key."},
         408: {"model": WebhookError, "description": "Webhook body read timed out."},
         413: {"model": WebhookError, "description": "Webhook body exceeds the upload limit."},

@@ -371,8 +371,8 @@ class WebhookTests(unittest.TestCase):
         downstream.assert_not_awaited()
         self.assertEqual(send.await_args_list[0].args[0]["status"], 413)
 
-    def test_unreliable_content_length_cannot_bypass_actual_byte_limit(self):
-        for lengths in ([b"1"], [b"invalid"], [b"1", b"16385"], [b"16384"]):
+    def test_understated_content_length_cannot_bypass_actual_byte_limit(self):
+        for lengths in ([b"1"], [b"16384"]):
             with self.subTest(lengths=lengths):
                 downstream = AsyncMock()
                 middleware = webhook.WebhookBodyLimitMiddleware(downstream)
@@ -389,6 +389,62 @@ class WebhookTests(unittest.TestCase):
                 receive.assert_awaited_once()
                 downstream.assert_not_awaited()
                 self.assertEqual(send.await_args_list[0].args[0]["status"], 413)
+
+    def test_invalid_framing_is_rejected_before_receiving_bytes(self):
+        for framing in (
+            [(b"content-length", b"invalid")],
+            [(b"content-length", b"")],
+            [(b"content-length", b"-1")],
+            [(b"content-length", b"1, 1")],
+            [(b"content-length", b"1"), (b"content-length", b"1")],
+            [(b"content-length", b"1"), (b"content-length", b"16385")],
+            [(b"content-length", b"1"), (b"transfer-encoding", b"chunked")],
+        ):
+            for key, expected_status in ((b"unit-test-only", 400), (b"wrong", 403)):
+                with self.subTest(framing=framing, key=key):
+                    downstream, receive, send = AsyncMock(), AsyncMock(), AsyncMock()
+                    middleware = webhook.WebhookBodyLimitMiddleware(downstream)
+                    asyncio.run(middleware({
+                        "type": "http", "method": "POST", "path": "/webhook",
+                        "headers": [(b"x-wedge-key", key)] + framing,
+                    }, receive, send))
+                    receive.assert_not_awaited()
+                    downstream.assert_not_awaited()
+                    self.assertEqual(send.await_args_list[0].args[0]["status"], expected_status)
+                    if expected_status == 400:
+                        self.assertEqual(json.loads(send.await_args_list[1].args[0]["body"]), {
+                            "detail": "Invalid webhook body framing."
+                        })
+
+    def test_declared_length_must_match_complete_webhook_body(self):
+        body = json.dumps({**MT5_PAYLOAD, "symbol": "EURUSD.\u00e9"}, ensure_ascii=False).encode("utf-8")
+        with patch.object(webhook, "execute_mt5_order", return_value={"mock": True}) as execute:
+            for offset in (-1, 1):
+                with self.subTest(offset=offset):
+                    response = self.client.post("/webhook", content=body, headers={
+                        **self.headers, "Content-Type": "application/json",
+                        "Content-Length": str(len(body) + offset),
+                    })
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.json(), {"detail": "Invalid webhook body framing."})
+                    self.assertEqual(response.headers["cache-control"], "no-store")
+            execute.assert_not_called()
+            self.notification.assert_not_awaited()
+            response = self.client.post("/webhook", content=body, headers={
+                **self.headers, "Content-Type": "application/json",
+                "Content-Length": "000" + str(len(body)),
+            })
+            self.assertEqual(response.status_code, 200)
+            execute.assert_called_once()
+
+    def test_chunked_webhook_without_content_length_is_accepted(self):
+        body = json.dumps(MT5_PAYLOAD).encode("utf-8")
+        with patch.object(webhook, "execute_mt5_order", return_value={"mock": True}) as execute:
+            response = self.client.post("/webhook", content=iter((body[:10], body[10:])), headers={
+                **self.headers, "Content-Type": "application/json", "Transfer-Encoding": "chunked",
+            })
+            self.assertEqual(response.status_code, 200)
+            execute.assert_called_once()
 
     def test_streamed_valid_body_reaches_downstream_unchanged(self):
         async def downstream(scope, receive, send):
