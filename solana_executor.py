@@ -88,17 +88,21 @@ def _validate_quote(quote, input_mint, output_mint, amount, slippage_bps):
         raise RuntimeError("Solana quote cannot be rendered as valid JSON.") from exc
 
 
-def _declared_quote_too_large(headers: httpx.Headers) -> bool:
+def _declared_quote_length(headers: httpx.Headers) -> int | None:
     lengths = headers.get_list("content-length")
+    if not lengths:
+        return None
     if len(lengths) != 1:
-        return False
+        raise RuntimeError("Solana quote has ambiguous content length.")
     value = lengths[0].strip(" \t")
     if not value.isascii() or not value.isdecimal():
-        return False
+        raise RuntimeError("Solana quote has invalid content length.")
     # Compare digits without converting an arbitrarily large header to int.
-    digits = value.lstrip("0")
+    digits = value.lstrip("0") or "0"
     maximum = str(MAX_QUOTE_BODY_BYTES)
-    return len(digits) > len(maximum) or (len(digits) == len(maximum) and digits > maximum)
+    if len(digits) > len(maximum) or (len(digits) == len(maximum) and digits > maximum):
+        raise RuntimeError("Solana quote exceeds the response body limit.")
+    return int(digits)
 
 
 async def _fetch_quote(url, params):
@@ -126,13 +130,16 @@ async def _fetch_quote(url, params):
                                 media_types[0].partition(";")[0].strip(" \t").lower()) is None
             ):
                 raise RuntimeError("Solana quote has unsupported media type.")
-            if _declared_quote_too_large(response.headers):
-                raise RuntimeError("Solana quote exceeds the response body limit.")
+            declared_length = _declared_quote_length(response.headers)
             body = bytearray()
             async for chunk in response.aiter_bytes():
                 if len(chunk) > MAX_QUOTE_BODY_BYTES - len(body):
                     raise RuntimeError("Solana quote exceeds the response body limit.")
+                if declared_length is not None and len(chunk) > declared_length - len(body):
+                    raise RuntimeError("Solana quote does not match declared content length.")
                 body.extend(chunk)
+            if declared_length is not None and len(body) != declared_length:
+                raise RuntimeError("Solana quote does not match declared content length.")
             return json.loads(body, object_pairs_hook=_unique_quote_object)
 
 

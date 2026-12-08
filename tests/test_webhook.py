@@ -928,6 +928,40 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(stream.read_count, 1)
         self.assertTrue(stream.closed)
 
+    def test_invalid_quote_length_is_rejected_without_reading_body(self):
+        for values in ([""], ["-1"], ["+1"], ["1.0"], ["1, 1"], ["1", "1"]):
+            with self.subTest(values=values):
+                stream = QuoteBodyStream([b"unread"])
+                headers = [("Content-Length", value) for value in values]
+                handler = Mock(return_value=httpx.Response(200, headers=headers, stream=stream))
+                with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+                    result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+                self.assertEqual(result.status_code, 500, result.text)
+                self.assertEqual(result.json(), {"detail": "Solana request failed."})
+                self.assertEqual(stream.read_count, 0)
+                self.assertTrue(stream.closed)
+
+    def test_quote_length_must_match_complete_body(self):
+        for offset in (-1, 0, 1):
+            with self.subTest(offset=offset):
+                streams = []
+
+                def handler(request):
+                    body = json.dumps(quote_for_request(request)).encode()
+                    stream = QuoteBodyStream([body[:10], body[10:]])
+                    streams.append(stream)
+                    return httpx.Response(200, headers={"Content-Length": str(len(body) + offset)}, stream=stream)
+
+                with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+                    result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+                if offset:
+                    self.assertEqual(result.status_code, 500, result.text)
+                    self.assertEqual(result.json(), {"detail": "Solana request failed."})
+                else:
+                    self.assertEqual(result.status_code, 200, result.text)
+                    self.assertEqual(result.json()["status"], "quote_only")
+                self.assertTrue(streams[0].closed)
+
     def test_quote_at_response_size_limit_remains_valid(self):
         def handler(request):
             body = json.dumps(quote_for_request(request)).encode()
