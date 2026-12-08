@@ -321,6 +321,39 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json()["status"], "simulated")
 
+    def test_webhook_rejects_non_utf8_wire_bodies_before_dispatch(self):
+        payload = {**MT5_PAYLOAD, "symbol": "EURUSD.\u00e9"}
+        text = json.dumps(payload, ensure_ascii=False)
+        bodies = [text.encode(encoding) for encoding in (
+            "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be",
+            "utf-32", "utf-32-le", "utf-32-be", "latin-1",
+        )]
+        bodies.append(text.encode("utf-8") + b"\x00")
+        with patch.object(webhook, "execute_mt5_order", return_value={"mock": True}) as mt5, patch.object(
+            webhook, "execute_solana_swap", new_callable=AsyncMock
+        ) as solana:
+            for body in bodies:
+                with self.subTest(prefix=body[:12]):
+                    response = self.client.post(
+                        "/webhook", content=body,
+                        headers={**self.headers, "Content-Type": "application/json"},
+                    )
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.json(), {"detail": "Webhook body must be UTF-8 JSON without a BOM."})
+                    self.assertEqual(response.headers["cache-control"], "no-store")
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            self.notification.assert_not_awaited()
+
+    def test_webhook_accepts_utf8_multibyte_body(self):
+        body = json.dumps({**MT5_PAYLOAD, "symbol": "EURUSD.\u00e9"}, ensure_ascii=False).encode("utf-8")
+        response = self.client.post(
+            "/webhook", content=body,
+            headers={**self.headers, "Content-Type": "application/json; charset=utf-8"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "simulated")
+
     def test_streamed_oversized_body_stops_at_limit_without_content_length(self):
         downstream = AsyncMock()
         middleware = webhook.WebhookBodyLimitMiddleware(downstream)
@@ -360,14 +393,14 @@ class WebhookTests(unittest.TestCase):
     def test_streamed_valid_body_reaches_downstream_unchanged(self):
         async def downstream(scope, receive, send):
             self.assertEqual(await receive(), {
-                "type": "http.request", "body": b"abcdef", "more_body": False,
+                "type": "http.request", "body": b"abc\xc3\xa9def", "more_body": False,
             })
             self.assertEqual(await receive(), {"type": "http.disconnect"})
 
         middleware = webhook.WebhookBodyLimitMiddleware(downstream)
         receive = AsyncMock(side_effect=[
-            {"type": "http.request", "body": b"abc", "more_body": True},
-            {"type": "http.request", "body": b"def", "more_body": False},
+            {"type": "http.request", "body": b"abc\xc3", "more_body": True},
+            {"type": "http.request", "body": b"\xa9def", "more_body": False},
             {"type": "http.disconnect"},
         ])
         asyncio.run(middleware({

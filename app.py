@@ -147,6 +147,20 @@ class WebhookBodyLimitMiddleware:
         if buffered is None:
             return
 
+        # Python's bytes JSON decoder auto-detects UTF-16/32 and strips BOMs.
+        # Reject those encodings at ingress; raw NUL cannot occur in valid JSON.
+        try:
+            text = buffered.decode("utf-8")
+            valid_wire_encoding = not text.startswith("\ufeff") and "\x00" not in text
+        except UnicodeDecodeError:
+            valid_wire_encoding = False
+        if not valid_wire_encoding:
+            response = JSONResponse(status_code=400, content={
+                "detail": "Webhook body must be UTF-8 JSON without a BOM."
+            })
+            await response(scope, receive, send)
+            return
+
         async def replay_body():
             nonlocal buffered
             if buffered is not None:
@@ -381,7 +395,7 @@ class WebhookError(BaseModel):
             "Acknowledged: simulated, quote_only, success, partially_executed, or "
             "execution_unknown. Reconcile partial or unknown executions before retrying."
         )},
-        400: {"model": WebhookError, "description": "Request body could not be parsed."},
+        400: {"model": WebhookError, "description": "Request body could not be parsed or is not BOM-free UTF-8 JSON."},
         403: {"model": WebhookError, "description": "Missing, invalid or ambiguous webhook key."},
         408: {"model": WebhookError, "description": "Webhook body read timed out."},
         413: {"model": WebhookError, "description": "Webhook body exceeds the upload limit."},
