@@ -7,11 +7,21 @@ on:
 permissions:
   contents: read
 
+# Keep every CI job offline even if runner defaults change.
+env:
+  WEDGE_ENABLE_LIVE_MT5: '0'
+  WEDGE_ENABLE_SOLANA_QUOTES: '0'
+  WEDGE_API_KEY: ''
+  DISCORD_WEBHOOK_URL: ''
+  TELEGRAM_BOT_TOKEN: ''
+  TELEGRAM_CHAT_ID: ''
+
 jobs:
   offline-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
+      fail-fast: false
       matrix:
         python-version: ['3.11', '3.12']
     steps:
@@ -20,20 +30,19 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install -r requirements.txt
+      - run: python -m pip check
       - run: python -m unittest discover -s tests -v
 
   windows-offline-tests:
     runs-on: windows-latest
     timeout-minutes: 10
-    env:
-      WEDGE_ENABLE_LIVE_MT5: '0'
-      WEDGE_ENABLE_SOLANA_QUOTES: '0'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
       - run: python -m pip install -r requirements.txt
+      - run: python -m pip check
       - name: Verify native MT5 import without connecting to a terminal
         run: python -c "import mt5_executor; assert mt5_executor.MT5_AVAILABLE"
       - run: python -m unittest discover -s tests -v
