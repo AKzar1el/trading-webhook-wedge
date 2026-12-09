@@ -448,12 +448,27 @@ class ReadinessResponse(BaseModel):
     status: Literal["ready"]
 
 
+def _document_operational_responses(responses: dict[int, dict]) -> dict[int, dict]:
+    # Document the middleware's existing cache policy without changing responses.
+    return {
+        status: {**response, "headers": {
+            **response.get("headers", {}),
+            "Cache-Control": {
+                "description": "Operational responses must not be stored by caches.",
+                "required": True,
+                "schema": {"type": "string", "enum": ["no-store"]},
+            },
+        }}
+        for status, response in responses.items()
+    }
+
+
 # Accept both URL spellings directly; webhook senders may not follow redirects.
 @app.post("/webhook/", dependencies=[Depends(get_api_key)], include_in_schema=False)
 @app.post(
     "/webhook",
     dependencies=[Depends(get_api_key)],
-    responses={
+    responses=_document_operational_responses({
         # Document the envelope without adding response validation after submission.
         200: {"model": WebhookAcknowledgement, "description": (
             "Acknowledged: simulated, quote_only, success, partially_executed, or "
@@ -463,14 +478,18 @@ class ReadinessResponse(BaseModel):
         403: {"model": WebhookError, "description": "Missing, invalid or ambiguous webhook key."},
         408: {"model": WebhookError, "description": "Webhook body read timed out."},
         413: {"model": WebhookError, "description": "Webhook body exceeds the upload limit."},
-        415: {"model": WebhookError, "description": "Unsupported webhook media type or content encoding."},
+        415: {"model": WebhookError, "description": "Unsupported webhook media type or content encoding.",
+              "headers": {"Accept-Encoding": {
+                  "description": "Present only when the request content encoding is unsupported.",
+                  "schema": {"type": "string", "enum": ["identity"]},
+              }}},
         422: {"model": WebhookValidationError, "description": (
             "Invalid JSON syntax or webhook payload, including duplicate JSON members. "
             "Validation details omit submitted values and unknown field names."
         )},
         500: {"model": WebhookError, "description": "Adapter request failed; inspect local diagnostics."},
         503: {"model": WebhookError, "description": "Webhook authentication is not configured correctly."},
-    },
+    }),
 )
 async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
                        raw_slippage: Decimal | None = Depends(validate_raw_json)):
@@ -542,16 +561,17 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
 
 @app.api_route("/health/", methods=["GET", "HEAD"], include_in_schema=False)
 @app.head("/health", include_in_schema=False)
-@app.get("/health", response_model=HealthResponse)
+@app.get("/health", response_model=HealthResponse, responses=_document_operational_responses({200: {}}))
 async def health_check():
     return {"status": "online"}
 
 
 @app.api_route("/ready/", methods=["GET", "HEAD"], include_in_schema=False)
 @app.head("/ready", include_in_schema=False)
-@app.get("/ready", response_model=ReadinessResponse, responses={
+@app.get("/ready", response_model=ReadinessResponse, responses=_document_operational_responses({
+    200: {},
     503: {"model": WebhookError, "description": "Webhook authentication is not configured"},
-})
+}))
 async def readiness_check():
     # Check ingress configuration without accessing either trading adapter.
     _require_configured_api_key()

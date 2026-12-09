@@ -50,7 +50,7 @@ Keep MT5 terminal execution in a single server process with one Uvicorn worker. 
 
 Use `GET /health` for process liveness and `GET /ready` for webhook ingress readiness. The readiness check returns HTTP 200 with `{"status":"ready"}` when authentication is configured correctly, or HTTP 503 when the key is missing or invalid. Both probes also accept `HEAD` with the same status and headers but no response body. Either method works with or without a trailing slash, without redirects. Both probes work without an authentication header and never return the configured key. They do not contact MT5, Solana or notification providers, so readiness is not confirmation of broker connectivity or successful execution. Keep monitoring probes on the trusted internal network.
 
-Probe responses and handled webhook POST responses include `Cache-Control: no-store` to prevent compliant intermediaries from caching stale health status or execution details. Configure any reverse proxy to respect this directive.
+Probe responses and handled webhook POST responses include `Cache-Control: no-store` to prevent compliant intermediaries from caching stale health status or execution details. Configure any reverse proxy to respect this directive. The OpenAPI schema documents this response header for the canonical operations and the conditional `Accept-Encoding: identity` hint on HTTP 415 responses caused by unsupported content encodings.
 
 The OpenAPI contract at `/openapi.json` describes the canonical GET probe responses: `{"status":"online"}` for liveness, `{"status":"ready"}` for readiness, and a JSON `detail` error for HTTP 503 readiness failures.
 

@@ -203,6 +203,39 @@ class WebhookTests(unittest.TestCase):
             self.assertEqual(response.status_code, 503)
             self.assertEqual(response.json(), {"detail": "Webhook authentication is not configured."})
 
+    def test_openapi_documents_operational_response_headers(self):
+        paths = self.client.get("/openapi.json").json()["paths"]
+        for path, method, statuses in (
+            ("/webhook", "post", ("200", "400", "403", "408", "413", "415", "422", "500", "503")),
+            ("/health", "get", ("200",)),
+            ("/ready", "get", ("200", "503")),
+        ):
+            responses = paths[path][method]["responses"]
+            for status in statuses:
+                with self.subTest(path=path, status=status):
+                    header = responses[status]["headers"]["Cache-Control"]
+                    self.assertEqual(header["schema"], {"type": "string", "enum": ["no-store"]})
+                    self.assertTrue(header["required"])
+
+        encoding_hint = paths["/webhook"]["post"]["responses"]["415"]["headers"]["Accept-Encoding"]
+        self.assertEqual(encoding_hint["schema"], {"type": "string", "enum": ["identity"]})
+        self.assertFalse(encoding_hint.get("required", False))
+        self.assertIn("encoding", encoding_hint["description"].lower())
+        with patch.object(webhook, "execute_mt5_order") as executor:
+            unsupported_encoding = self.client.post(
+                "/webhook", json=MT5_PAYLOAD, headers={**self.headers, "Content-Encoding": "gzip"},
+            )
+            unsupported_media = self.client.post(
+                "/webhook", content=b"x", headers={**self.headers, "Content-Type": "text/plain"},
+            )
+            for response in (unsupported_encoding, unsupported_media):
+                self.assertEqual(response.status_code, 415)
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(unsupported_encoding.headers["Accept-Encoding"], "identity")
+            self.assertNotIn("Accept-Encoding", unsupported_media.headers)
+            executor.assert_not_called()
+        self.notification.assert_not_awaited()
+
     def test_operational_responses_are_not_cacheable(self):
         # A cached readiness result can conceal a configuration failure, and
         # webhook responses may contain execution details.
