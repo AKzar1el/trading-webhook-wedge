@@ -1,6 +1,7 @@
 import asyncio
 import os
 import json
+import math
 import re
 from decimal import Context, Decimal, DivisionByZero, InvalidOperation, Overflow, ROUND_DOWN
 import httpx
@@ -47,6 +48,15 @@ def _unique_quote_object(pairs):
     if len(result) != len(pairs):
         raise RuntimeError("Solana quote contains duplicate JSON members.")
     return result
+
+
+def _finite_quote_float(value: str) -> float:
+    # Reject both non-standard JSON constants and finite literals that overflow
+    # the float representation before they can reach quote validation.
+    number = float(value)
+    if not math.isfinite(number):
+        raise RuntimeError("Solana quote contains a non-finite JSON number.")
+    return number
 
 
 def _validate_quote_depth(quote):
@@ -169,7 +179,10 @@ async def _fetch_quote(url, params):
             text = body.decode("utf-8")
             if exceeds_json_depth(text, MAX_QUOTE_JSON_DEPTH):
                 raise RuntimeError("Solana quote exceeds the JSON nesting limit.")
-            return json.loads(text, object_pairs_hook=_unique_quote_object)
+            return json.loads(
+                text, object_pairs_hook=_unique_quote_object,
+                parse_float=_finite_quote_float, parse_constant=_finite_quote_float,
+            )
 
 
 async def execute_solana_swap(token_address: str, action: str, amount: float, slippage: int | float | Decimal = 1.0):

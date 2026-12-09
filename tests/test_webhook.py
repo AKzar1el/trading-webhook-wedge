@@ -2248,6 +2248,22 @@ class MT5ExecutorTests(unittest.TestCase):
 
 
 class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_non_finite_quote_numbers_are_rejected_during_decode(self):
+        for value in ("NaN", "Infinity", "-Infinity", "1e309", "-1e309"):
+            with self.subTest(value=value):
+                body = ('{"metadata":{"value":' + value + '}}').encode()
+                stream = QuoteBodyStream([body])
+                with mock_quote_client(lambda request: httpx.Response(200, stream=stream)):
+                    with self.assertRaisesRegex(RuntimeError, "non-finite"):
+                        await solana_executor._fetch_quote("https://example.test/quote", {})
+                self.assertTrue(stream.closed)
+
+    async def test_finite_quote_numbers_preserve_normal_decoding(self):
+        body = b'{"metadata":{"values":[0,-1,1.25,2e3,1e308,1e-309]}}'
+        with mock_quote_client(lambda request: httpx.Response(200, content=body)):
+            quote = await solana_executor._fetch_quote("https://example.test/quote", {})
+        self.assertEqual(quote["metadata"]["values"], [0, -1, 1.25, 2000.0, 1e308, 1e-309])
+
     async def test_excessive_quote_nesting_is_rejected_before_decoder(self):
         for prefix, suffix in (("[", "]"), ('{"child":', "}")):
             for depth in (64, 1100):
