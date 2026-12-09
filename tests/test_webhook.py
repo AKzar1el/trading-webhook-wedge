@@ -1313,6 +1313,17 @@ class WebhookTests(unittest.TestCase):
             self.assertEqual(result.json()["details"]["quote"], quote)
             self.assertTrue(all(call.args[0].method == "GET" for call in handler.call_args_list))
 
+    def test_upstream_quote_oversized_integer_returns_redacted_failure(self):
+        def handler(request):
+            body = json.dumps(quote_for_request(request))[:-1] + ',"metadata":' + '9' * 641 + '}'
+            return httpx.Response(200, content=body.encode())
+
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+            result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+        self.assertEqual(result.status_code, 500)
+        self.assertEqual(result.json(), {"detail": "Solana request failed."})
+        self.assertEqual(self.notification.await_args.args[0], "Solana Request Failed")
+
     def test_quote_requires_utf8_json_on_the_wire(self):
         for encoding in ("utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be", "utf-8-sig", "latin-1", "utf-8"):
             with self.subTest(encoding=encoding):
@@ -2263,6 +2274,23 @@ class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
         with mock_quote_client(lambda request: httpx.Response(200, content=body)):
             quote = await solana_executor._fetch_quote("https://example.test/quote", {})
         self.assertEqual(quote["metadata"]["values"], [0, -1, 1.25, 2000.0, 1e308, 1e-309])
+
+    async def test_quote_rejects_oversized_integer_literals_during_decode(self):
+        for sign in ("", "-"):
+            with self.subTest(sign=sign):
+                body = ('{"metadata":{"value":' + sign + '9' * 641 + '}}').encode()
+                stream = QuoteBodyStream([body])
+                with mock_quote_client(lambda request: httpx.Response(200, stream=stream)):
+                    with self.assertRaisesRegex(RuntimeError, "integer digit limit"):
+                        await solana_executor._fetch_quote("https://example.test/quote", {})
+                self.assertTrue(stream.closed)
+
+    async def test_quote_integer_digit_limit_preserves_exact_boundary_values(self):
+        digits = "9" * 640
+        body = ('{"metadata":{"values":[' + digits + ',-' + digits + ',18446744073709551615]}}').encode()
+        with mock_quote_client(lambda request: httpx.Response(200, content=body)):
+            quote = await solana_executor._fetch_quote("https://example.test/quote", {})
+        self.assertEqual(quote["metadata"]["values"], [int(digits), -int(digits), 2**64 - 1])
 
     async def test_excessive_quote_nesting_is_rejected_before_decoder(self):
         for prefix, suffix in (("[", "]"), ('{"child":', "}")):

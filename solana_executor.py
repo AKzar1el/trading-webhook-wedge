@@ -13,6 +13,8 @@ MAX_SAFE_RAW_AMOUNT = 2**53 - 1
 QUOTE_TIMEOUT_SECONDS = 5.0
 MAX_QUOTE_BODY_BYTES = 256 * 1024
 MAX_QUOTE_JSON_DEPTH = 64
+# Keep conversion bounded even when Python's process-wide digit limit is disabled.
+MAX_QUOTE_INTEGER_DIGITS = 640
 
 
 def is_valid_raw_amount(amount: object) -> bool:
@@ -57,6 +59,13 @@ def _finite_quote_float(value: str) -> float:
     if not math.isfinite(number):
         raise RuntimeError("Solana quote contains a non-finite JSON number.")
     return number
+
+
+def _bounded_quote_int(value: str) -> int:
+    digits = len(value) - int(value.startswith("-"))
+    if digits > MAX_QUOTE_INTEGER_DIGITS:
+        raise RuntimeError("Solana quote exceeds the JSON integer digit limit.")
+    return int(value)
 
 
 def _validate_quote_depth(quote):
@@ -181,6 +190,7 @@ async def _fetch_quote(url, params):
                 raise RuntimeError("Solana quote exceeds the JSON nesting limit.")
             return json.loads(
                 text, object_pairs_hook=_unique_quote_object,
+                parse_int=_bounded_quote_int,
                 parse_float=_finite_quote_float, parse_constant=_finite_quote_float,
             )
 
