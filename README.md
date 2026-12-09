@@ -1,14 +1,14 @@
 # Trading Webhook Wedge 🔗
 
 [![Release](https://img.shields.io/github/v/release/AKzar1el/trading-webhook-wedge)](https://github.com/AKzar1el/trading-webhook-wedge/releases)
-[![License](https://img.shields.io/github/license/AKzar1el/trading-webhook-wedge)](https://github.com/AKzar1el/trading-webhook-wedge/blob/main/LICENSE)
+[![CI](https://github.com/AKzar1el/trading-webhook-wedge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AKzar1el/trading-webhook-wedge/actions/workflows/ci.yml)
 [![Stars](https://img.shields.io/github/stars/AKzar1el/trading-webhook-wedge?style=social)](https://github.com/AKzar1el/trading-webhook-wedge/stargazers)
 
 A lightweight, simulation-first webhook bridge ("wedge") designed to link external charting platforms or custom scripts to these adapters:
 *   **MetaTrader 5 (MT5)** (via official Python API)
 *   **Solana DEX** (simulation and experimental Jupiter quotes only; no signing or execution)
 
-This tool fills a key gap for retail traders: it lets you automate trades directly from TradingView charts/indicators without paying monthly subscriptions to closed-source middleman SaaS platforms.
+The bridge accepts alerts from TradingView or custom scripts through a trusted relay that supplies the required authentication header. It supports offline simulation without a subscription to a hosted webhook bridge.
 
 ## 🛡️ Features
 *   **Fail-closed Authentication**: Webhooks require a configured shared secret (`X-Wedge-Key`); missing configuration rejects requests. This is a bearer key, not a cryptographic signature.
@@ -18,9 +18,22 @@ This tool fills a key gap for retail traders: it lets you automate trades direct
 ## 🚀 Setup Instructions
 
 ### 1. Installation
-Clone the repository and install the dependencies:
+Clone the repository and use an isolated Python environment. CI tests Python 3.11 and 3.12 on Linux, and Python 3.13 on Windows (including the native MT5 import). The setup instructions describe the current `main` branch; older release tags may not contain the latest hardening.
+
+Linux/macOS (Bash; macOS is not part of the CI matrix):
 ```bash
-pip install -r requirements.txt
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pip check
+```
+
+Windows (PowerShell):
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m pip check
 ```
 
 ### 2. Configure Environment Variables
@@ -158,6 +171,10 @@ python -m unittest discover -s tests -v
 ## Disclaimer
 This software is for educational purposes only. Automated trading involves significant risk. Always test configurations on demo/paper accounts before exposing live capital.
 
+## License
+
+This repository currently does not declare a license. Do not assume that public access grants permission to redistribute or modify the software; contact the repository owner for licensing terms.
+
 ---
 
-*If you find this project helpful, please consider leaving a ⭐ to support open-source algorithmic trading!*
+*If you find this project helpful, please consider leaving a star.*
