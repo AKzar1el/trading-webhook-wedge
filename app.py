@@ -424,6 +424,14 @@ class WebhookError(BaseModel):
     detail: str
 
 
+class HealthResponse(BaseModel):
+    status: Literal["online"]
+
+
+class ReadinessResponse(BaseModel):
+    status: Literal["ready"]
+
+
 # Accept both URL spellings directly; webhook senders may not follow redirects.
 @app.post("/webhook/", dependencies=[Depends(get_api_key)], include_in_schema=False)
 @app.post(
@@ -513,14 +521,16 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
 
 @app.api_route("/health/", methods=["GET", "HEAD"], include_in_schema=False)
 @app.head("/health", include_in_schema=False)
-@app.get("/health")
+@app.get("/health", response_model=HealthResponse)
 async def health_check():
     return {"status": "online"}
 
 
 @app.api_route("/ready/", methods=["GET", "HEAD"], include_in_schema=False)
 @app.head("/ready", include_in_schema=False)
-@app.get("/ready", responses={503: {"description": "Webhook authentication is not configured"}})
+@app.get("/ready", response_model=ReadinessResponse, responses={
+    503: {"model": WebhookError, "description": "Webhook authentication is not configured"},
+})
 async def readiness_check():
     # Check ingress configuration without accessing either trading adapter.
     _require_configured_api_key()

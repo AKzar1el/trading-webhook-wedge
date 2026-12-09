@@ -148,6 +148,30 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(operation["security"], [{"APIKeyHeader": []}])
         self.assertEqual(schema["components"]["securitySchemes"]["APIKeyHeader"]["name"], "X-Wedge-Key")
 
+    def test_openapi_documents_probe_response_contracts(self):
+        schema = self.client.get("/openapi.json").json()
+        models = schema["components"]["schemas"]
+        for path, model, status in (
+            ("/health", "HealthResponse", "online"),
+            ("/ready", "ReadinessResponse", "ready"),
+        ):
+            with self.subTest(path=path):
+                operation = schema["paths"][path]["get"]
+                response = operation["responses"]["200"]["content"]["application/json"]["schema"]
+                self.assertEqual(response, {"$ref": f"#/components/schemas/{model}"})
+                self.assertEqual(models[model]["required"], ["status"])
+                self.assertEqual(models[model]["properties"]["status"]["const"], status)
+                self.assertEqual(self.client.get(path).json(), {"status": status})
+                self.assertNotIn("security", operation)
+        error = schema["paths"]["/ready"]["get"]["responses"]["503"]
+        self.assertEqual(error["content"]["application/json"]["schema"], {
+            "$ref": "#/components/schemas/WebhookError"
+        })
+        with patch.object(webhook, "API_KEY", ""):
+            response = self.client.get("/ready")
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json(), {"detail": "Webhook authentication is not configured."})
+
     def test_operational_responses_are_not_cacheable(self):
         # A cached readiness result can conceal a configuration failure, and
         # webhook responses may contain execution details.

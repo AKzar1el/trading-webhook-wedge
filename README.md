@@ -50,6 +50,8 @@ Use `GET /health` for process liveness and `GET /ready` for webhook ingress read
 
 Probe responses and handled webhook POST responses include `Cache-Control: no-store` to prevent compliant intermediaries from caching stale health status or execution details. Configure any reverse proxy to respect this directive.
 
+The OpenAPI contract at `/openapi.json` describes the canonical GET probe responses: `{"status":"online"}` for liveness, `{"status":"ready"}` for readiness, and a JSON `detail` error for HTTP 503 readiness failures.
+
 ---
 
 ## 🎯 Connecting to TradingView
