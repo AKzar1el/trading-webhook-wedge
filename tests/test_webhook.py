@@ -134,7 +134,21 @@ class WebhookTests(unittest.TestCase):
         self.assertNotIn("/webhook/", schema["paths"])
         operation = schema["paths"]["/webhook"]["post"]
         responses = operation["responses"]
-        self.assertIn("422", responses)
+        validation = responses["422"]
+        self.assertIn("duplicate JSON members", validation["description"])
+        self.assertIn("omit submitted values", validation["description"])
+        self.assertEqual(validation["content"]["application/json"]["schema"], {
+            "$ref": "#/components/schemas/WebhookValidationError"
+        })
+        models = schema["components"]["schemas"]
+        validation_error = models["WebhookValidationError"]
+        self.assertEqual(validation_error["required"], ["detail"])
+        self.assertEqual(validation_error["properties"]["detail"]["items"], {
+            "$ref": "#/components/schemas/WebhookValidationIssue"
+        })
+        issue = models["WebhookValidationIssue"]
+        self.assertEqual(set(issue["required"]), {"loc", "msg", "type"})
+        self.assertEqual(set(issue["properties"]), {"loc", "msg", "type"})
         for status in ("400", "403", "408", "413", "415", "500", "503"):
             with self.subTest(status=status):
                 self.assertEqual(responses[status]["content"]["application/json"]["schema"], {

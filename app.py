@@ -424,6 +424,16 @@ class WebhookError(BaseModel):
     detail: str
 
 
+class WebhookValidationIssue(BaseModel):
+    loc: list[str | int]
+    msg: str
+    type: str
+
+
+class WebhookValidationError(BaseModel):
+    detail: list[WebhookValidationIssue]
+
+
 class WebhookAcknowledgement(BaseModel):
     status: Literal["simulated", "quote_only", "success", "partially_executed", "execution_unknown"]
     platform: Literal["MT5", "Solana"]
@@ -449,11 +459,15 @@ class ReadinessResponse(BaseModel):
             "Acknowledged: simulated, quote_only, success, partially_executed, or "
             "execution_unknown. Reconcile partial or unknown executions before retrying."
         )},
-        400: {"model": WebhookError, "description": "Invalid body framing, JSON parse failure, excessive JSON nesting or unsupported JSON encoding."},
+        400: {"model": WebhookError, "description": "Invalid body framing, unreadable body, excessive JSON nesting or unsupported JSON encoding."},
         403: {"model": WebhookError, "description": "Missing, invalid or ambiguous webhook key."},
         408: {"model": WebhookError, "description": "Webhook body read timed out."},
         413: {"model": WebhookError, "description": "Webhook body exceeds the upload limit."},
         415: {"model": WebhookError, "description": "Unsupported webhook media type or content encoding."},
+        422: {"model": WebhookValidationError, "description": (
+            "Invalid JSON syntax or webhook payload, including duplicate JSON members. "
+            "Validation details omit submitted values and unknown field names."
+        )},
         500: {"model": WebhookError, "description": "Adapter request failed; inspect local diagnostics."},
         503: {"model": WebhookError, "description": "Webhook authentication is not configured correctly."},
     },
