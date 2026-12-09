@@ -994,6 +994,38 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 422, response.text)
                 executor.assert_not_called()
 
+    def test_webhook_integer_digit_limit_is_enforced_before_decoding(self):
+        headers = {**self.headers, "Content-Type": "application/json"}
+        with patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:
+            for payload in (MT5_PAYLOAD, SOLANA_PAYLOAD):
+                for digits in (641, 4301):
+                    for sign in ("", "-"):
+                        with self.subTest(engine=payload["engine"], digits=digits, sign=sign):
+                            body = json.dumps(payload)[:-1] + ',"magic_number":' + sign + '9' * digits + '}'
+                            response = self.client.post("/webhook", content=body, headers=headers)
+                            self.assertEqual(response.status_code, 400, response.text)
+                            self.assertEqual(response.json(), {"detail": "Webhook JSON exceeds the integer digit limit."})
+                            self.assertEqual(response.headers.get("cache-control"), "no-store")
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            self.notification.assert_not_awaited()
+
+    def test_webhook_integer_limit_preserves_other_json_tokens(self):
+        headers = {**self.headers, "Content-Type": "application/json"}
+        base = json.dumps(MT5_PAYLOAD)[:-1]
+        # A boundary-sized integer is handled by ordinary field validation.
+        response = self.client.post("/webhook", content=base + ',"magic_number":' + '9' * 640 + '}', headers=headers)
+        self.assertEqual(response.status_code, 422, response.text)
+        # Digits within strings (including escaped quotes) are not integer tokens.
+        response = self.client.post("/webhook", content=base + ',"unknown":' + json.dumps('"' + '9' * 641) + '}', headers=headers)
+        self.assertEqual(response.status_code, 422, response.text)
+        # Decimal and exponent notation retain the existing numeric validation.
+        for value in ("1." + "0" * 641, "1e" + "0" * 641):
+            with self.subTest(notation=value[:4]):
+                response = self.client.post("/webhook", content=base + ',"slippage":' + value + '}', headers=headers)
+                self.assertEqual(response.status_code, 200, response.text)
+
     def test_mt5_control_characters_never_reach_executor(self):
         with patch.object(webhook, "execute_mt5_order", return_value={"mock": True}) as executor:
             for char in ("\x00", "\n", "\r", "\t", "\x7f", "\x85", "\ud800"):
