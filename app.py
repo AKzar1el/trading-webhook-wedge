@@ -454,9 +454,10 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
                 volume=payload.volume,
                 magic=payload.magic_number
             )
-            msg = f"Platform: MetaTrader 5\nSymbol: {payload.symbol}\nAction: {payload.action.upper()}\nVolume: {payload.volume}\nTicket: {result.get('ticket', 'N/A')}"
+            msg = f"Platform: MetaTrader 5\nSymbol: {payload.symbol}\nAction: {payload.action.upper()}\nVolume: {payload.volume}"
             if result.get("mock"):
                 status, title = "simulated", "Trade Simulated"
+                msg += "\nSimulation only; no order sent."
             elif result.get("partial"):
                 status, title = "partially_executed", "Trade Partially Executed (Review Required)"
                 msg = (
@@ -466,12 +467,17 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
                 )
             else:
                 status, title = "success", "Trade Executed Successfully"
+                msg += f"\nTicket: {result.get('ticket', 'N/A')}"
             background_tasks.add_task(notify_safely, title, msg, success=status != "partially_executed")
             return {"status": status, "platform": "MT5", "details": result}
         except MT5ExecutionUnknown:
             logger.warning("MT5 order outcome unknown after submission; reconciliation required.")
             msg = "MetaTrader 5 order outcome is unknown. Check the terminal or broker before submitting another order."
-            background_tasks.add_task(notify_safely, "Trade Outcome Unknown (Review Required)", msg, success=False)
+            alert = (
+                f"Platform: MetaTrader 5\nSymbol: {payload.symbol}\nAction: {payload.action.upper()}"
+                f"\nRequested volume: {payload.volume}\n{msg}"
+            )
+            background_tasks.add_task(notify_safely, "Trade Outcome Unknown (Review Required)", alert, success=False)
             # Acknowledging an ambiguous submission prevents HTTP-error-driven retries.
             return {"status": "execution_unknown", "platform": "MT5", "details": {"message": msg}}
         except Exception as e:
@@ -488,7 +494,10 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
                 amount=int(payload.volume),
                 slippage=raw_slippage if raw_slippage is not None else payload.slippage
             )
-            msg = f"Platform: Solana DEX\nToken: {payload.symbol}\nAction: {payload.action.upper()}\nAmount: {payload.volume}\nTx Signature: {result.get('tx_signature', 'N/A')}"
+            msg = (
+                f"Platform: Solana DEX\nToken: {payload.symbol}\nAction: {payload.action.upper()}"
+                f"\nInput amount (raw units): {int(payload.volume)}\nNo transaction signed or submitted."
+            )
             status = "simulated" if result.get("mock") else "quote_only"
             title = "Trade Simulated" if status == "simulated" else "Quote Retrieved (No Trade Executed)"
             background_tasks.add_task(notify_safely, title, msg, success=True)

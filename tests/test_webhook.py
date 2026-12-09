@@ -1007,6 +1007,8 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(response.json()["status"], "simulated")
         self.assertNotIn("ticket", response.json()["details"])
         self.assertEqual(self.notification.await_args.args[0], "Trade Simulated")
+        self.assertIn("Simulation only; no order sent.", self.notification.await_args.args[1])
+        self.assertNotIn("Ticket:", self.notification.await_args.args[1])
         terminal.initialize.assert_not_called()
         terminal.order_send.assert_not_called()
 
@@ -1017,6 +1019,9 @@ class WebhookTests(unittest.TestCase):
             self.assertEqual(response.json()["status"], "simulated")
             self.assertNotIn("tx_signature", response.json()["details"])
             self.assertEqual(response.json()["details"]["amount"], 100000000)
+            self.assertIn("Input amount (raw units): 100000000\n", self.notification.await_args.args[1])
+            self.assertIn("No transaction signed or submitted.", self.notification.await_args.args[1])
+            self.assertNotIn("Tx Signature:", self.notification.await_args.args[1])
             network.assert_not_called()
 
     def test_quote_only_never_claims_execution(self):
@@ -1026,6 +1031,9 @@ class WebhookTests(unittest.TestCase):
             self.assertEqual(response.json()["status"], "quote_only")
             self.assertIsInstance(executor.await_args.kwargs["amount"], int)
             self.assertEqual(self.notification.await_args.args[0], "Quote Retrieved (No Trade Executed)")
+            self.assertIn("Input amount (raw units): 100000000\n", self.notification.await_args.args[1])
+            self.assertIn("No transaction signed or submitted.", self.notification.await_args.args[1])
+            self.assertNotIn("Tx Signature:", self.notification.await_args.args[1])
 
     def test_invalid_upstream_quote_is_not_reported_as_success(self):
         handler = Mock(side_effect=lambda request: httpx.Response(200, json={"error": "synthetic-private-diagnostic"}))
@@ -1472,6 +1480,7 @@ class WebhookTests(unittest.TestCase):
         terminal.order_send.assert_called_once()
         terminal.shutdown.assert_called_once()
         self.assertEqual(self.notification.await_args.args[0], "Trade Executed Successfully")
+        self.assertIn("Ticket: 123", self.notification.await_args.args[1])
 
     def test_partial_mt5_fill_is_not_reported_as_retryable_failure(self):
         terminal = Mock()
@@ -1534,6 +1543,9 @@ class WebhookTests(unittest.TestCase):
                 self.assertNotIn("private broker diagnostic", "\n".join(logs.output))
                 self.notification.assert_awaited_once()
                 self.assertEqual(self.notification.await_args.args[0], "Trade Outcome Unknown (Review Required)")
+                self.assertIn("Symbol: EURUSD\nAction: BUY\nRequested volume: 0.1", self.notification.await_args.args[1])
+                self.assertIn("before submitting another order", self.notification.await_args.args[1])
+                self.assertNotIn("Ticket:", self.notification.await_args.args[1])
                 self.assertFalse(self.notification.await_args.kwargs["success"])
                 terminal.order_send.assert_called_once()
                 terminal.shutdown.assert_called_once()
