@@ -1189,6 +1189,20 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(stream.read_count, 1)
         self.assertTrue(stream.closed)
 
+    def test_empty_declared_quote_is_rejected_without_reading_body(self):
+        for value in ("0", "000"):
+            with self.subTest(value=value):
+                stream = QuoteBodyStream([b"unexpected", b"unread"])
+                handler = Mock(return_value=httpx.Response(
+                    200, headers={"Content-Length": value}, stream=stream,
+                ))
+                with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+                    result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+                self.assertEqual(result.status_code, 500, result.text)
+                self.assertEqual(result.json(), {"detail": "Solana request failed."})
+                self.assertEqual(stream.read_count, 0)
+                self.assertTrue(stream.closed)
+
     def test_invalid_quote_length_is_rejected_without_reading_body(self):
         for values in ([""], ["-1"], ["+1"], ["1.0"], ["1, 1"], ["1", "1"]):
             with self.subTest(values=values):

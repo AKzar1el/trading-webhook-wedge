@@ -152,6 +152,9 @@ async def _fetch_quote(url, params):
             ):
                 raise RuntimeError("Solana quote has unsupported media type.")
             declared_length = _declared_quote_length(response.headers)
+            if declared_length == 0:
+                # An empty representation cannot contain a valid quote.
+                raise RuntimeError("Solana quote has an empty response body.")
             body = bytearray()
             async for chunk in response.aiter_bytes():
                 if len(chunk) > MAX_QUOTE_BODY_BYTES - len(body):
