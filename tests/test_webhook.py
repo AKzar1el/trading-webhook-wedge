@@ -1259,6 +1259,21 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(stream.read_count, 1)
         self.assertTrue(stream.closed)
 
+    def test_quote_rejects_understated_length_before_reading_remaining_chunks(self):
+        # Stay below the independent byte limit so only the declared length
+        # can trigger early rejection, rather than EOF or the overall timeout.
+        stream = QuoteBodyStream([b"{}", b" ", b"unread"])
+        handler = Mock(return_value=httpx.Response(
+            200, headers={"Content-Length": "2"}, stream=stream,
+        ))
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+            result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+        self.assertEqual(result.status_code, 500, result.text)
+        self.assertEqual(result.json(), {"detail": "Solana request failed."})
+        self.assertEqual(stream.read_count, 2)
+        self.assertTrue(stream.closed)
+        self.assertFalse(self.notification.await_args.kwargs["success"])
+
     def test_empty_declared_quote_is_rejected_without_reading_body(self):
         for value in ("0", "000"):
             with self.subTest(value=value):
