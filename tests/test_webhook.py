@@ -1191,6 +1191,34 @@ class WebhookTests(unittest.TestCase):
             self.assertNotIn("Tx Signature:", self.notification.await_args.args[1])
             network.assert_not_called()
 
+    def test_execution_modes_require_exact_opt_in(self):
+        terminal = Mock()
+        flags = ("WEDGE_ENABLE_LIVE_MT5", "WEDGE_ENABLE_SOLANA_QUOTES")
+        with patch.object(mt5_executor, "MT5_AVAILABLE", True), \
+                patch.object(mt5_executor, "mt5", terminal, create=True), \
+                patch.object(solana_executor.httpx, "AsyncClient") as network:
+            for value in (None, "", "0", "true", "yes", "on", "01", " 1", "1 ", "false"):
+                with self.subTest(value=value), patch.dict(os.environ, {
+                    "SOLANA_PRIVATE_KEY": "synthetic-legacy-key",
+                }):
+                    for flag in flags:
+                        if value is None:
+                            os.environ.pop(flag, None)
+                        else:
+                            os.environ[flag] = value
+                    for payload in (MT5_PAYLOAD, SOLANA_PAYLOAD):
+                        response = self.client.post("/webhook", json=payload, headers=self.headers)
+                        self.assertEqual(response.status_code, 200, response.text)
+                        self.assertEqual(response.json()["status"], "simulated")
+                        self.assertTrue(response.json()["details"]["mock"])
+                        self.assertNotIn("ticket", response.json()["details"])
+                        self.assertNotIn("tx_signature", response.json()["details"])
+                        self.assertNotIn("synthetic-legacy-key", response.text)
+            terminal.assert_not_called()
+            terminal.initialize.assert_not_called()
+            terminal.order_send.assert_not_called()
+            network.assert_not_called()
+
     def test_quote_only_never_claims_execution(self):
         with patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as executor:
             executor.return_value = {"status": "quote_only", "quote": {}}
