@@ -2,7 +2,7 @@ import asyncio
 import os
 import json
 import re
-from decimal import Decimal
+from decimal import Context, Decimal
 import httpx
 from json_limits import exceeds_json_depth
 
@@ -206,8 +206,9 @@ async def execute_solana_swap(token_address: str, action: str, amount: float, sl
     # For SOL, decimals is 9. For USDC, it is 6.
     # This is a basic illustration.
     quote_url = "https://quote-api.jup.ag/v6/quote"
-    # Integer division avoids rounding a long decimal up before truncation.
-    slippage_bps = int(Decimal(str(slippage)) // Decimal("0.01"))
+    # The integer quotient is at most 10000. Use its own precision so a
+    # caller's decimal context cannot break or round the basis-point conversion.
+    slippage_bps = int(Context(prec=5).divide_int(Decimal(str(slippage)), Decimal("0.01")))
     
     # Bound total upstream delivery time, not just individual HTTPX operations.
     quote_data = await asyncio.wait_for(

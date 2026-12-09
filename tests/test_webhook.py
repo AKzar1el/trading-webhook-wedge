@@ -2,7 +2,7 @@ import asyncio
 import json
 import os
 import unittest
-from decimal import Decimal
+from decimal import Decimal, ROUND_UP, localcontext
 from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, PropertyMock, patch
@@ -2294,6 +2294,18 @@ class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
                     await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "buy", 1, slippage)
                     self.assertEqual(int(handler.call_args.args[0].url.params["slippageBps"]), expected)
             self.assertTrue(all(call.args[0].method == "GET" for call in handler.call_args_list))
+
+    async def test_quote_slippage_is_independent_of_caller_decimal_context(self):
+        handler = Mock(side_effect=lambda request: httpx.Response(200, json=quote_for_request(request)))
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+            with localcontext() as context:
+                context.prec = 2
+                context.rounding = ROUND_UP
+                for slippage, expected in ((Decimal("0.289999999999999999"), 28),
+                                           (Decimal("99.999"), 9999), (Decimal("100"), 10000)):
+                    with self.subTest(slippage=slippage):
+                        await solana_executor.execute_solana_swap(SOLANA_PAYLOAD["symbol"], "buy", 1, slippage)
+                        self.assertEqual(int(handler.call_args.args[0].url.params["slippageBps"]), expected)
 
     async def test_invalid_raw_amounts_are_rejected_at_executor_boundary(self):
         invalid = (True, False, "1", None, 0, -1, 0.5, 2**53, 10**400, float("nan"), float("inf"))
