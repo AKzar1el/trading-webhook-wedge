@@ -390,7 +390,19 @@ async def notify_safely(title: str, message: str, success: bool = True):
 
 
 class AlertPayload(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True,
+        json_schema_extra={"examples": [
+            {"engine": "mt5", "symbol": "EURUSD", "action": "buy", "volume": 0.1},
+            {
+                "engine": "solana",
+                "symbol": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                "action": "buy",
+                "volume": 100000000,
+            },
+        ]},
+    )
 
     engine: Literal["mt5", "solana"]
     symbol: str = Field(

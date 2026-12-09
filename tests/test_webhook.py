@@ -206,6 +206,18 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(properties["slippage"]["maximum"], 100)
         self.assertEqual(properties["volume"]["exclusiveMinimum"], 0)
 
+    def test_openapi_request_examples_are_valid_simulation_payloads(self):
+        schema = self.client.get("/openapi.json").json()
+        examples = schema["components"]["schemas"]["AlertPayload"]["examples"]
+        self.assertEqual(examples, [MT5_PAYLOAD, SOLANA_PAYLOAD])
+        for example, platform in zip(examples, ("MT5", "Solana")):
+            with self.subTest(engine=example["engine"]):
+                response = self.client.post("/webhook", json=example, headers=self.headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["status"], "simulated")
+                self.assertEqual(response.json()["platform"], platform)
+                self.assertTrue(response.json()["details"]["mock"])
+
     def test_openapi_documents_probe_response_contracts(self):
         schema = self.client.get("/openapi.json").json()
         models = schema["components"]["schemas"]
