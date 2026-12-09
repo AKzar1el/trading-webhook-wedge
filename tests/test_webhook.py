@@ -1376,15 +1376,38 @@ class WebhookTests(unittest.TestCase):
                 self.assertTrue(streams[0].closed)
 
     def test_quote_at_response_size_limit_remains_valid(self):
-        def handler(request):
-            body = json.dumps(quote_for_request(request)).encode()
-            return httpx.Response(200, headers={"Content-Length": "262144"},
-                                  stream=QuoteBodyStream([body, b" " * (256 * 1024 - len(body))]))
+        maximum = solana_executor.MAX_QUOTE_BODY_BYTES
+        for headers in ({"Content-Length": str(maximum)}, {"Content-Length": f"000{maximum}"},
+                        {}, {"Transfer-Encoding": "chunked"}):
+            for extra_byte in (False, True):
+                with self.subTest(headers=headers, extra_byte=extra_byte):
+                    streams = []
 
-        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
-            result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
-        self.assertEqual(result.status_code, 200, result.text)
-        self.assertEqual(result.json()["status"], "quote_only")
+                    def handler(request):
+                        body = json.dumps(quote_for_request(request)).encode()
+                        chunks = [body, b" " * (maximum - len(body))]
+                        if extra_byte:
+                            # A complete valid quote plus trailing JSON whitespace still
+                            # exceeds the byte limit; later chunks must remain unread.
+                            chunks.extend([b" ", b"unread"])
+                        stream = QuoteBodyStream(chunks)
+                        streams.append(stream)
+                        return httpx.Response(200, headers=headers, stream=stream)
+
+                    self.notification.reset_mock()
+                    with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+                        result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+                    self.assertTrue(streams[0].closed)
+                    if extra_byte:
+                        self.assertEqual(result.status_code, 500, result.text)
+                        self.assertEqual(result.json(), {"detail": "Solana request failed."})
+                        self.assertEqual(streams[0].read_count, 3)
+                        self.assertFalse(self.notification.await_args.kwargs["success"])
+                    else:
+                        self.assertEqual(result.status_code, 200, result.text)
+                        self.assertEqual(result.json()["status"], "quote_only")
+                        self.assertEqual(streams[0].read_count, 2)
+                        self.assertTrue(self.notification.await_args.kwargs["success"])
 
     def test_encoded_quote_is_rejected_without_reading_body(self):
         for encodings in (["gzip"], [""], [" \t"], ["identity, identity"], ["identity", "identity"]):
