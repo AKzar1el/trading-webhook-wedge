@@ -179,6 +179,33 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(operation["security"], [{"APIKeyHeader": []}])
         self.assertEqual(schema["components"]["securitySchemes"]["APIKeyHeader"]["name"], "X-Wedge-Key")
 
+    def test_openapi_documents_engine_specific_request_constraints(self):
+        schema = self.client.get("/openapi.json").json()
+        request = schema["paths"]["/webhook"]["post"]["requestBody"]
+        self.assertEqual(request["content"]["application/json"]["schema"], {
+            "$ref": "#/components/schemas/AlertPayload"
+        })
+        payload = schema["components"]["schemas"]["AlertPayload"]
+        properties = payload["properties"]
+        self.assertEqual(set(payload["required"]), {"engine", "symbol", "action", "volume"})
+        self.assertFalse(payload["additionalProperties"])
+        self.assertIn("base58-encoded 32-byte", properties["symbol"]["description"])
+        self.assertIn("wrapped SOL", properties["symbol"]["description"])
+        self.assertIn("lot size", properties["volume"]["description"])
+        self.assertIn("raw input units", properties["volume"]["description"])
+        self.assertIn(str(solana_executor.MAX_SAFE_RAW_AMOUNT), properties["volume"]["description"])
+        self.assertIn("wrapped SOL for buys", properties["volume"]["description"])
+        self.assertIn("rounded down", properties["slippage"]["description"])
+        self.assertIn("not used by MT5", properties["slippage"]["description"])
+        self.assertIn("not used by Solana", properties["magic_number"]["description"])
+        # OpenAPI serialization can round large numeric bounds to a float.
+        self.assertIn(str(mt5_executor.MAX_MT5_MAGIC_NUMBER), properties["magic_number"]["description"])
+        self.assertEqual(properties["magic_number"]["format"], "int64")
+        self.assertEqual(float(properties["magic_number"]["maximum"]), float(mt5_executor.MAX_MT5_MAGIC_NUMBER))
+        self.assertEqual(properties["slippage"]["minimum"], 0)
+        self.assertEqual(properties["slippage"]["maximum"], 100)
+        self.assertEqual(properties["volume"]["exclusiveMinimum"], 0)
+
     def test_openapi_documents_probe_response_contracts(self):
         schema = self.client.get("/openapi.json").json()
         models = schema["components"]["schemas"]

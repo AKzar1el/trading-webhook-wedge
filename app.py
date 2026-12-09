@@ -20,7 +20,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 # Import executors
 from json_limits import exceeds_json_depth
 from mt5_executor import MAX_MT5_MAGIC_NUMBER, MT5ExecutionUnknown, execute_mt5_order, has_invalid_symbol_characters, is_valid_mt5_symbol
-from solana_executor import WSOL_MINT, execute_solana_swap, is_valid_mint_address, is_valid_raw_amount
+from solana_executor import MAX_SAFE_RAW_AMOUNT, WSOL_MINT, execute_solana_swap, is_valid_mint_address, is_valid_raw_amount
 
 MAX_WEBHOOK_BODY_BYTES = 16 * 1024
 MAX_WEBHOOK_JSON_DEPTH = 64
@@ -393,11 +393,27 @@ class AlertPayload(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     engine: Literal["mt5", "solana"]
-    symbol: str = Field(min_length=1, max_length=128)
+    symbol: str = Field(
+        min_length=1, max_length=128,
+        description="MT5 broker symbol or Solana base58-encoded 32-byte mint address other than wrapped SOL.",
+    )
     action: Literal["buy", "sell"]
-    volume: float = Field(gt=0, allow_inf_nan=False, strict=True)
-    slippage: float = Field(default=1.0, ge=0, le=100, allow_inf_nan=False, strict=True)
-    magic_number: int = Field(default=123456, ge=0, le=MAX_MT5_MAGIC_NUMBER, strict=True)
+    volume: float = Field(
+        gt=0, allow_inf_nan=False, strict=True,
+        description=(
+            "Positive MT5 lot size, or exact positive Solana integer in raw input units "
+            f"(up to {MAX_SAFE_RAW_AMOUNT}; wrapped SOL for buys, specified mint for sells)."
+        ),
+    )
+    slippage: float = Field(
+        default=1.0, ge=0, le=100, allow_inf_nan=False, strict=True,
+        description="Percentage; Solana converts to whole basis points rounded down; not used by MT5.",
+    )
+    magic_number: int = Field(
+        default=123456, ge=0, le=MAX_MT5_MAGIC_NUMBER, strict=True,
+        description=f"MT5 order identifier (magic number), integer from 0 to {MAX_MT5_MAGIC_NUMBER}; not used by Solana.",
+        json_schema_extra={"format": "int64"},
+    )
 
     @field_validator("symbol", mode="before")
     @classmethod
