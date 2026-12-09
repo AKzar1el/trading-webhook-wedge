@@ -85,7 +85,7 @@ Both `/webhook` (the canonical URL) and `/webhook/` accept POST requests directl
 
 Response status is `simulated` for a dry run, `quote_only` for a Solana quote, `success` for a reported full MT5 execution, or `partially_executed` for an MT5 partial fill. A partial fill returns HTTP 200 with the filled and requested volumes and order ticket; it must not be automatically retried as a rejected order. Review the actual fill before submitting another order. No simulated response contains a fake transaction signature or order ticket. Invalid payloads return 422, invalid keys return 403, and missing authentication configuration returns 503.
 
-The generated OpenAPI contract at `/openapi.json` (interactive documentation at `/docs`) describes webhook authentication, ingress errors and adapter failures. HTTP 200 is an acknowledgement, not necessarily a confirmed execution: inspect the response `status`, especially `partially_executed` and `execution_unknown`, before deciding whether to submit another order.
+The generated OpenAPI contract at `/openapi.json` (interactive documentation at `/docs`) describes webhook authentication, ingress errors and adapter failures. Its HTTP 200 acknowledgement schema specifies the five possible `status` values, the `platform` (MT5 or Solana), and an object containing adapter-specific `details`. HTTP 200 is an acknowledgement, not necessarily a confirmed execution: inspect the response `status`, especially `partially_executed` and `execution_unknown`, before deciding whether to submit another order.
 
 Validation errors identify known fields but do not echo submitted values or unknown field names. Multiple unknown fields produce one body-level `extra_forbidden` error.
 

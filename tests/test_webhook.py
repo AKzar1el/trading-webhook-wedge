@@ -145,6 +145,22 @@ class WebhookTests(unittest.TestCase):
         for status in ("simulated", "quote_only", "success", "partially_executed", "execution_unknown"):
             self.assertIn(status, responses["200"]["description"])
         self.assertIn("Reconcile", responses["200"]["description"])
+        self.assertEqual(responses["200"]["content"]["application/json"]["schema"], {
+            "$ref": "#/components/schemas/WebhookAcknowledgement"
+        })
+        acknowledgement = schema["components"]["schemas"]["WebhookAcknowledgement"]
+        self.assertEqual(set(acknowledgement["required"]), {"status", "platform", "details"})
+        properties = acknowledgement["properties"]
+        self.assertEqual(set(properties["status"]["enum"]), {
+            "simulated", "quote_only", "success", "partially_executed", "execution_unknown"
+        })
+        self.assertEqual(set(properties["platform"]["enum"]), {"MT5", "Solana"})
+        self.assertEqual(properties["details"]["type"], "object")
+        self.assertTrue(properties["details"]["additionalProperties"])
+        # The schema is documentation only: do not introduce a new validation
+        # failure after an order may already have been submitted.
+        route = next(route for route in webhook.app.routes if route.path == "/webhook")
+        self.assertIsNone(route.response_model)
         self.assertEqual(operation["security"], [{"APIKeyHeader": []}])
         self.assertEqual(schema["components"]["securitySchemes"]["APIKeyHeader"]["name"], "X-Wedge-Key")
 

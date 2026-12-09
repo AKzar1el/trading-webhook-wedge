@@ -424,6 +424,12 @@ class WebhookError(BaseModel):
     detail: str
 
 
+class WebhookAcknowledgement(BaseModel):
+    status: Literal["simulated", "quote_only", "success", "partially_executed", "execution_unknown"]
+    platform: Literal["MT5", "Solana"]
+    details: dict[str, object] = Field(description="Adapter-specific outcome details.")
+
+
 class HealthResponse(BaseModel):
     status: Literal["online"]
 
@@ -438,7 +444,8 @@ class ReadinessResponse(BaseModel):
     "/webhook",
     dependencies=[Depends(get_api_key)],
     responses={
-        200: {"description": (
+        # Document the envelope without adding response validation after submission.
+        200: {"model": WebhookAcknowledgement, "description": (
             "Acknowledged: simulated, quote_only, success, partially_executed, or "
             "execution_unknown. Reconcile partial or unknown executions before retrying."
         )},
