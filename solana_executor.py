@@ -128,7 +128,7 @@ def _declared_quote_length(headers: httpx.Headers) -> int | None:
 
 async def _fetch_quote(url, params):
     async with httpx.AsyncClient() as client:
-        async with client.stream("GET", url, params=params, headers={
+        async with client.stream("GET", url, params=params, follow_redirects=False, headers={
             "Accept": "application/json", "Accept-Encoding": "identity",
         }) as response:
             response.raise_for_status()

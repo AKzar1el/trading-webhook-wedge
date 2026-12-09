@@ -70,11 +70,11 @@ def quote_for_request(request):
     }
 
 
-def mock_quote_client(handler):
+def mock_quote_client(handler, *, follow_redirects=False):
     # Use the real HTTPX streaming path while keeping all requests offline.
     real_client = httpx.AsyncClient
     return patch.object(solana_executor.httpx, "AsyncClient", side_effect=lambda: real_client(
-        transport=httpx.MockTransport(handler)
+        transport=httpx.MockTransport(handler), follow_redirects=follow_redirects
     ))
 
 
@@ -1636,6 +1636,23 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(stream.read_count, 0)
         self.assertTrue(stream.closed)
 
+    def test_quote_redirect_is_not_followed_even_when_client_allows_redirects(self):
+        for status in (301, 302, 303, 307, 308):
+            with self.subTest(status=status):
+                stream = QuoteBodyStream([b"unused redirect body"])
+                handler = Mock(side_effect=[
+                    httpx.Response(status, headers={"Location": "https://redirect.example/quote"}, stream=stream),
+                    httpx.Response(200, json={}),
+                ])
+                with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), \
+                        mock_quote_client(handler, follow_redirects=True):
+                    result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+                self.assertEqual(result.status_code, 500, result.text)
+                self.assertEqual(result.json(), {"detail": "Solana request failed."})
+                handler.assert_called_once()
+                self.assertEqual(stream.read_count, 0)
+                self.assertTrue(stream.closed)
+
     def test_non_ok_success_status_is_not_a_complete_quote(self):
         for status in (201, 202, 203, 204, 205, 206, 226):
             with self.subTest(status=status):
@@ -1970,10 +1987,10 @@ class ResponseOrderingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class NotificationTests(unittest.IsolatedAsyncioTestCase):
-    def mock_client(self, handler):
+    def mock_client(self, handler, *, follow_redirects=False):
         real_client = httpx.AsyncClient
         return patch.object(webhook.httpx, "AsyncClient", side_effect=lambda: real_client(
-            transport=httpx.MockTransport(handler)
+            transport=httpx.MockTransport(handler), follow_redirects=follow_redirects
         ))
 
     async def test_notification_credentials_are_not_logged_by_httpx(self):
@@ -2026,6 +2043,34 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(body.read_count, 0)
                 self.assertTrue(body.closed)
                 handler.assert_called_once()
+
+    async def test_notification_redirects_are_not_followed_even_when_client_allows_redirects(self):
+        for status in (301, 302, 303, 307, 308):
+            with self.subTest(status=status):
+                streams = []
+
+                def handler(request):
+                    if request.url.host == "redirect.example":
+                        return httpx.Response(200)
+                    stream = QuoteBodyStream([b"unused redirect body"])
+                    streams.append(stream)
+                    return httpx.Response(status, headers={"Location": "https://redirect.example/collect"}, stream=stream)
+
+                mocked_handler = Mock(side_effect=handler)
+                with patch.multiple(webhook, DISCORD_WEBHOOK_URL="https://discord.example/api/webhooks/123/dummy-discord-token",
+                                    TELEGRAM_BOT_TOKEN="dummy-telegram-token", TELEGRAM_CHAT_ID="123"), \
+                        self.mock_client(mocked_handler, follow_redirects=True):
+                    with self.assertLogs(webhook.logger, level="WARNING") as logs:
+                        await webhook.send_notification("Trade Simulated", "Test")
+                self.assertEqual([call.args[0].url.host for call in mocked_handler.call_args_list],
+                                 ["discord.example", "api.telegram.org"])
+                self.assertEqual(len(streams), 2)
+                for stream in streams:
+                    self.assertEqual(stream.read_count, 0)
+                    self.assertTrue(stream.closed)
+                self.assertIn("Discord notification failed (HTTPStatusError)", "\n".join(logs.output))
+                self.assertIn("Telegram notification failed (HTTPStatusError)", "\n".join(logs.output))
+                self.assertNotIn("dummy-", "\n".join(logs.output))
 
     async def test_stalled_discord_is_cancelled_and_telegram_still_receives_alert(self):
         cancelled = asyncio.Event()

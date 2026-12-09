@@ -352,7 +352,7 @@ async def _post_notification(url: str, payload: dict):
     try:
         async with httpx.AsyncClient() as client:
             # Only the HTTP status is used; do not buffer or decode provider bodies.
-            async with client.stream("POST", url, json=payload) as response:
+            async with client.stream("POST", url, json=payload, follow_redirects=False) as response:
                 response.raise_for_status()
     finally:
         _notification_http_active.reset(token)
