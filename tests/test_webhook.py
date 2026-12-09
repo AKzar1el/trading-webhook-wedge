@@ -87,6 +87,28 @@ class WebhookTests(unittest.TestCase):
     def test_health_is_available_without_key(self):
         self.assertEqual(self.client.get("/health").json(), {"status": "online"})
 
+    def test_probe_methods_and_slash_aliases_do_not_redirect_or_dispatch(self):
+        with patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:
+            for root_path in ("", "/edge"):
+                with TestClient(webhook.app, root_path=root_path, follow_redirects=False) as client:
+                    for key in ("unit-test-only", ""):
+                        with patch.object(webhook, "API_KEY", key):
+                            for path in ("/health", "/health/", "/ready", "/ready/"):
+                                with self.subTest(root_path=root_path, configured=bool(key), path=path):
+                                    expected = 503 if path.startswith("/ready") and not key else 200
+                                    get = client.get(root_path + path)
+                                    head = client.head(root_path + path)
+                                    for response in (get, head):
+                                        self.assertEqual(response.status_code, expected)
+                                        self.assertEqual(response.headers.get("cache-control"), "no-store")
+                                        self.assertNotIn("location", response.headers)
+                                    self.assertEqual(head.content, b"")
+                                    self.assertEqual(head.headers.get("content-length"), get.headers.get("content-length"))
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+        self.notification.assert_not_awaited()
+
     def test_webhook_trailing_slash_dispatches_without_redirect(self):
         for root_path in ("", "/edge"):
             with self.subTest(root_path=root_path), TestClient(

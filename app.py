@@ -511,11 +511,15 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
     else:
         raise HTTPException(status_code=400, detail="Invalid engine specified. Choose 'mt5' or 'solana'.")
 
+@app.api_route("/health/", methods=["GET", "HEAD"], include_in_schema=False)
+@app.head("/health", include_in_schema=False)
 @app.get("/health")
 async def health_check():
     return {"status": "online"}
 
 
+@app.api_route("/ready/", methods=["GET", "HEAD"], include_in_schema=False)
+@app.head("/ready", include_in_schema=False)
 @app.get("/ready", responses={503: {"description": "Webhook authentication is not configured"}})
 async def readiness_check():
     # Check ingress configuration without accessing either trading adapter.

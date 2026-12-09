@@ -46,7 +46,7 @@ Start the FastAPI server:
 uvicorn app:app --host 127.0.0.1 --port 8000
 ```
 
-Use `GET /health` for process liveness and `GET /ready` for webhook ingress readiness. The readiness check returns HTTP 200 with `{"status":"ready"}` when authentication is configured correctly, or HTTP 503 when the key is missing or invalid. Both probes work without an authentication header and never return the configured key. They do not contact MT5, Solana or notification providers, so readiness is not confirmation of broker connectivity or successful execution. Keep monitoring probes on the trusted internal network.
+Use `GET /health` for process liveness and `GET /ready` for webhook ingress readiness. The readiness check returns HTTP 200 with `{"status":"ready"}` when authentication is configured correctly, or HTTP 503 when the key is missing or invalid. Both probes also accept `HEAD` with the same status and headers but no response body. Either method works with or without a trailing slash, without redirects. Both probes work without an authentication header and never return the configured key. They do not contact MT5, Solana or notification providers, so readiness is not confirmation of broker connectivity or successful execution. Keep monitoring probes on the trusted internal network.
 
 Probe responses and handled webhook POST responses include `Cache-Control: no-store` to prevent compliant intermediaries from caching stale health status or execution details. Configure any reverse proxy to respect this directive.
 
