@@ -1766,9 +1766,12 @@ class ResponseOrderingTests(unittest.IsolatedAsyncioTestCase):
     async def test_response_body_precedes_best_effort_notification(self):
         cases = (
             (MT5_PAYLOAD, {"mock": True}, 200, "simulated"),
+            (MT5_PAYLOAD, {"ticket": 123, "volume": 0.1, "price": 1.1, "retcode": 10009, "comment": "filled"}, 200, "success"),
+            (MT5_PAYLOAD, {"ticket": 123, "volume": 0.04, "price": 1.1, "retcode": 10010, "comment": "partial", "partial": True, "requested_volume": 0.1}, 200, "partially_executed"),
             (MT5_PAYLOAD, mt5_executor.MT5ExecutionUnknown(), 200, "execution_unknown"),
             (MT5_PAYLOAD, RuntimeError(), 500, None),
             (SOLANA_PAYLOAD, {"mock": True}, 200, "simulated"),
+            (SOLANA_PAYLOAD, {"quote": {}, "status": "quote_only", "info": "No transaction submitted."}, 200, "quote_only"),
             (SOLANA_PAYLOAD, RuntimeError(), 500, None),
         )
         for payload, outcome, status_code, status in cases:
@@ -1793,8 +1796,17 @@ class ResponseOrderingTests(unittest.IsolatedAsyncioTestCase):
                     async with webhook.httpx.AsyncClient(transport=webhook.httpx.ASGITransport(app=capture_app), base_url="http://test") as client:
                         response = await client.post("/webhook", json=payload, headers={"X-Wedge-Key": "unit-test-only"})
                 self.assertEqual(response.status_code, status_code, response.text)
+                self.assertEqual(response.headers.get("cache-control"), "no-store")
                 if status is not None:
-                    self.assertEqual(response.json()["status"], status)
+                    # Check the documented contract offline, never after real submission.
+                    acknowledgement = webhook.WebhookAcknowledgement.model_validate(response.json())
+                    self.assertEqual(acknowledgement.status, status)
+                    self.assertEqual(acknowledgement.platform, "MT5" if payload["engine"] == "mt5" else "Solana")
+                    if not isinstance(outcome, Exception):
+                        self.assertEqual(acknowledgement.details, outcome)
+                else:
+                    error = webhook.WebhookError.model_validate(response.json())
+                    self.assertTrue(error.detail)
                 execute.assert_called_once()
                 self.assertEqual(events, ["response", "notification"])
 
