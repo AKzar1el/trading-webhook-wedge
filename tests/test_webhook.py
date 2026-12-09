@@ -3,6 +3,7 @@ import json
 import os
 import unittest
 from decimal import Decimal
+from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
@@ -1984,6 +1985,38 @@ class MT5ExecutorTests(unittest.TestCase):
             with self.assertRaises(mt5_executor.MT5ExecutionUnknown):
                 mt5_executor.execute_mt5_order("EURUSD", "buy", 0.1)
         terminal.shutdown.assert_called_once()
+
+    def test_terminal_lock_covers_lifecycle_and_releases_after_unknown_outcome(self):
+        lock = Lock()
+        observations = []
+        terminal = Mock()
+        terminal.TRADE_RETCODE_DONE = 10009
+        terminal.TRADE_RETCODE_DONE_PARTIAL = 10010
+        outcomes = iter((None, SimpleNamespace(
+            retcode=10009, order=123, volume=0.1, price=1.1, comment="done"
+        )))
+
+        def observe(stage, result=None):
+            observations.append((stage, lock.locked()))
+            return result
+
+        terminal.initialize.side_effect = lambda: observe("initialize", True)
+        terminal.symbol_info_tick.side_effect = lambda symbol: observe("tick", SimpleNamespace(ask=1.1))
+        terminal.order_send.side_effect = lambda request: observe("submit", next(outcomes))
+        terminal.shutdown.side_effect = lambda: observe("shutdown")
+        with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.multiple(
+            mt5_executor, MT5_AVAILABLE=True, MT5_LOCK=lock
+        ), patch.object(mt5_executor, "mt5", terminal, create=True):
+            with self.assertRaises(mt5_executor.MT5ExecutionUnknown):
+                mt5_executor.execute_mt5_order("EURUSD", "buy", 0.1)
+            self.assertFalse(lock.locked())
+            result = mt5_executor.execute_mt5_order("EURUSD", "buy", 0.1)
+            self.assertFalse(lock.locked())
+
+        self.assertEqual(result["ticket"], 123)
+        self.assertEqual(observations, [
+            ("initialize", True), ("tick", True), ("submit", True), ("shutdown", True),
+        ] * 2)
 
     def test_terminal_cleanup_failure_preserves_primary_error(self):
         terminal = Mock()
