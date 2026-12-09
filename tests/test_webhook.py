@@ -30,6 +30,32 @@ UNSAFE_SYMBOL_FORMATTING = (
 )
 
 
+def setUpModule():
+    # Local test runs must be as isolated from live configuration as CI runs.
+    guards = (
+        patch.dict(os.environ, {
+            "WEDGE_ENABLE_LIVE_MT5": "0",
+            "WEDGE_ENABLE_SOLANA_QUOTES": "0",
+        }),
+        patch.multiple(webhook, API_KEY="", DISCORD_WEBHOOK_URL="",
+                       TELEGRAM_BOT_TOKEN="", TELEGRAM_CHAT_ID=""),
+        patch.object(mt5_executor, "MT5_AVAILABLE", False),
+        patch.object(mt5_executor, "mt5", None, create=True),
+    )
+    for guard in guards:
+        guard.start()
+        unittest.addModuleCleanup(guard.stop)
+
+    # ASGITransport and MockTransport remain usable; real HTTP must never run.
+    for transport, method in ((httpx.HTTPTransport, "handle_request"),
+                              (httpx.AsyncHTTPTransport, "handle_async_request")):
+        guard = patch.object(transport, method, side_effect=AssertionError("Unexpected real HTTP request"))
+        blocked = guard.start()
+        unittest.addModuleCleanup(guard.stop)
+        # Fail the suite even if application error handling catches the assertion.
+        unittest.addModuleCleanup(blocked.assert_not_called)
+
+
 def quote_for_request(request):
     params = request.url.params
     bps = int(params["slippageBps"])

@@ -168,6 +168,8 @@ Run the offline regression suite (no real orders, wallet keys, or network notifi
 python -m unittest discover -s tests -v
 ```
 
+The test module overrides inherited execution flags and notification settings, substitutes the native MT5 adapter, and rejects unexpected real HTTP transport calls. Tests of enabled modes use explicit mocks. The separate Windows CI import check still verifies native MT5 availability without connecting to a terminal.
+
 ## Disclaimer
 This software is for educational purposes only. Automated trading involves significant risk. Always test configurations on demo/paper accounts before exposing live capital.
 
