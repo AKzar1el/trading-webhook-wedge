@@ -179,6 +179,24 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(operation["security"], [{"APIKeyHeader": []}])
         self.assertEqual(schema["components"]["securitySchemes"]["APIKeyHeader"]["name"], "X-Wedge-Key")
 
+    def test_openapi_explains_safe_webhook_usage_and_probe_scope(self):
+        schema = self.client.get("/openapi.json").json()
+        self.assertIn("simulation", schema["info"]["description"].lower())
+        self.assertIn("never signs or submits", schema["info"]["description"])
+        security = schema["components"]["securitySchemes"]["APIKeyHeader"]
+        self.assertEqual(security["in"], "header")
+        self.assertIn("exactly one", security["description"].lower())
+        self.assertIn("not a cryptographic signature", security["description"])
+        self.assertIn("trusted relay", security["description"])
+        description = schema["paths"]["/webhook"]["post"]["description"]
+        for warning in ("simulation-only", "no durable deduplication", "before retrying",
+                        "UTF-8 JSON", str(webhook.MAX_WEBHOOK_BODY_BYTES)):
+            self.assertIn(warning, description)
+        for path in ("/health", "/ready"):
+            probe = schema["paths"][path]["get"]["description"]
+            self.assertIn("does not contact", probe)
+        self.assertIn("authentication", schema["paths"]["/ready"]["get"]["description"])
+
     def test_openapi_documents_engine_specific_request_constraints(self):
         schema = self.client.get("/openapi.json").json()
         request = schema["paths"]["/webhook"]["post"]["requestBody"]

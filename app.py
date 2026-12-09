@@ -209,14 +209,26 @@ class WebhookBodyLimitMiddleware:
 
 app = FastAPI(
     title="Trading Webhook Wedge",
-    description="A secure webhook-to-execution bridge connecting TradingView alerts to MT5 and Solana DEX.",
+    description=(
+        "A simulation-first webhook bridge for TradingView alerts and custom scripts. "
+        "MetaTrader 5 defaults to simulation; terminal execution requires explicit server opt-in. "
+        "Solana supports simulation and experimental quotes only; it never signs or submits transactions."
+    ),
     version="1.0.0"
 )
 app.add_middleware(WebhookBodyLimitMiddleware)
 
 API_KEY = os.getenv("WEDGE_API_KEY", "")
 API_KEY_NAME = "X-Wedge-Key"
-api_key_header = APIKeyHeader(name=API_KEY_NAME, auto_error=False)
+api_key_header = APIKeyHeader(
+    name=API_KEY_NAME,
+    auto_error=False,
+    description=(
+        "Send exactly one X-Wedge-Key header containing the configured bearer key. "
+        "This is not a cryptographic signature. Use HTTPS and a trusted relay if the sender "
+        "cannot set custom headers; never put the key in the URL or body."
+    ),
+)
 logger = logging.getLogger(__name__)
 
 
@@ -496,6 +508,13 @@ def _document_operational_responses(responses: dict[int, dict]) -> dict[int, dic
 @app.post(
     "/webhook",
     dependencies=[Depends(get_api_key)],
+    description=(
+        f"Accepts uncompressed UTF-8 JSON without a BOM (maximum {MAX_WEBHOOK_BODY_BYTES} bytes). "
+        "Use the request examples only in a simulation-only environment; they do not override "
+        "server execution settings. HTTP 200 acknowledges the request, not necessarily a fill. "
+        "The bridge provides no durable deduplication: reconcile partial or unknown outcomes "
+        "and lost acknowledgements with the terminal or broker before retrying."
+    ),
     responses=_document_operational_responses({
         # Document the envelope without adding response validation after submission.
         200: {"model": WebhookAcknowledgement, "description": (
@@ -589,17 +608,25 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
 
 @app.api_route("/health/", methods=["GET", "HEAD"], include_in_schema=False)
 @app.head("/health", include_in_schema=False)
-@app.get("/health", response_model=HealthResponse, responses=_document_operational_responses({200: {}}))
+@app.get(
+    "/health", response_model=HealthResponse,
+    description="Process liveness only; does not contact trading or notification providers.",
+    responses=_document_operational_responses({200: {}}),
+)
 async def health_check():
     return {"status": "online"}
 
 
 @app.api_route("/ready/", methods=["GET", "HEAD"], include_in_schema=False)
 @app.head("/ready", include_in_schema=False)
-@app.get("/ready", response_model=ReadinessResponse, responses=_document_operational_responses({
-    200: {},
-    503: {"model": WebhookError, "description": "Webhook authentication is not configured"},
-}))
+@app.get(
+    "/ready", response_model=ReadinessResponse,
+    description="Ingress authentication configuration only; does not contact trading or notification providers.",
+    responses=_document_operational_responses({
+        200: {},
+        503: {"model": WebhookError, "description": "Webhook authentication is not configured"},
+    }),
+)
 async def readiness_check():
     # Check ingress configuration without accessing either trading adapter.
     _require_configured_api_key()
