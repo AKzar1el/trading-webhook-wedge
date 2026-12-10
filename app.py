@@ -12,7 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security.api_key import APIKeyHeader
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from typing import Literal
+from typing import Annotated, Literal
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -514,13 +514,42 @@ class WebhookValidationResult(BaseModel):
     engine: Literal["mt5", "solana"]
 
 
-class WebhookSimulationResult(BaseModel):
+class MT5SimulationDetails(BaseModel):
+    mock: Literal[True]
+    symbol: str
+    action: Literal["buy", "sell"]
+    volume: float = Field(gt=0, allow_inf_nan=False, description="Requested lot size.")
+    magic_number: str = Field(
+        pattern=r"^(0|[1-9][0-9]{0,18})$",
+        description=f"MT5 magic number from 0 to {MAX_MT5_MAGIC_NUMBER}, encoded as a decimal string.",
+    )
+    comment: str
+
+
+class SolanaSimulationDetails(BaseModel):
+    mock: Literal[True]
+    input_mint: str
+    output_mint: str
+    amount: int = Field(gt=0, le=MAX_SAFE_RAW_AMOUNT, description="Raw input token units.")
+    slippage_bps: int = Field(ge=0, le=10000, description="Whole basis points, rounded down.")
+    comment: str
+
+
+class MT5SimulationResult(BaseModel):
     status: Literal["simulated"]
-    platform: Literal["MT5", "Solana"]
-    details: dict[str, object] = Field(description=(
-        "Offline acknowledgement details including the MT5 magic_number (decimal string) "
-        "or Solana slippage_bps (whole basis points); no execution or quote."
-    ))
+    platform: Literal["MT5"]
+    details: MT5SimulationDetails
+
+
+class SolanaSimulationResult(BaseModel):
+    status: Literal["simulated"]
+    platform: Literal["Solana"]
+    details: SolanaSimulationDetails
+
+
+WebhookSimulationResult = Annotated[
+    MT5SimulationResult | SolanaSimulationResult, Field(discriminator="platform")
+]
 
 
 class HealthResponse(BaseModel):
@@ -714,7 +743,8 @@ async def validate_alert(payload: AlertPayload):
     return WebhookValidationResult(status="valid", engine=payload.engine)
 
 
-@app.post("/webhook/simulate/", dependencies=[Depends(get_api_key), Depends(validate_raw_json)], include_in_schema=False)
+@app.post("/webhook/simulate/", response_model=WebhookSimulationResult,
+          dependencies=[Depends(get_api_key), Depends(validate_raw_json)], include_in_schema=False)
 @app.post(
     "/webhook/simulate", response_model=WebhookSimulationResult,
     dependencies=[Depends(get_api_key), Depends(validate_raw_json)],
@@ -728,11 +758,11 @@ async def validate_alert(payload: AlertPayload):
 )
 async def simulate_alert(payload: AlertPayload, raw_slippage: Decimal | None = Depends(validate_raw_json)):
     if payload.engine == "mt5":
-        return WebhookSimulationResult(
+        return MT5SimulationResult(
             status="simulated", platform="MT5",
             details=simulated_mt5_details(payload.symbol, payload.action, payload.volume, payload.magic_number),
         )
-    return WebhookSimulationResult(
+    return SolanaSimulationResult(
         status="simulated", platform="Solana",
         details=simulated_solana_details(
             payload.symbol, payload.action, int(payload.volume),

@@ -336,6 +336,42 @@ class WebhookTests(unittest.TestCase):
                     solana.assert_not_awaited()
                     self.notification.assert_not_awaited()
 
+    def test_openapi_simulation_contract_describes_each_platform_acknowledgement(self):
+        schema = self.client.get("/openapi.json").json()
+        response_schema = schema["paths"]["/webhook/simulate"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+        schemas = schema["components"]["schemas"]
+        discriminator = response_schema["discriminator"]
+        self.assertEqual(discriminator["propertyName"], "platform")
+        self.assertEqual(set(discriminator["mapping"]), {"MT5", "Solana"})
+        self.assertEqual({variant["$ref"] for variant in response_schema["oneOf"]},
+                         set(discriminator["mapping"].values()))
+
+        for payload, platform, detail_types in (
+            ({**MT5_PAYLOAD, "magic_number": 2**63 - 1}, "MT5",
+             {"symbol": "string", "action": "string", "volume": "number", "magic_number": "string"}),
+            ({**SOLANA_PAYLOAD, "volume": solana_executor.MAX_SAFE_RAW_AMOUNT, "slippage": 100}, "Solana",
+             {"input_mint": "string", "output_mint": "string", "amount": "integer", "slippage_bps": "integer"}),
+        ):
+            with self.subTest(platform=platform):
+                result = self.client.post("/webhook/simulate", json=payload, headers=self.headers)
+                self.assertEqual(result.status_code, 200, result.text)
+                body = result.json()
+                variant = schemas[discriminator["mapping"][platform].rsplit("/", 1)[-1]]
+                self.assertEqual(set(variant["required"]), set(body))
+                self.assertEqual(variant["properties"]["platform"]["const"], platform)
+                self.assertEqual(variant["properties"]["status"]["const"], "simulated")
+                details = schemas[variant["properties"]["details"]["$ref"].rsplit("/", 1)[-1]]
+                self.assertEqual(set(details["required"]), set(body["details"]))
+                self.assertEqual(set(details["properties"]), set(detail_types) | {"mock", "comment"})
+                self.assertIs(details["properties"]["mock"]["const"], True)
+                for field, json_type in detail_types.items():
+                    self.assertEqual(details["properties"][field]["type"], json_type)
+                if platform == "MT5":
+                    self.assertRegex(body["details"]["magic_number"], details["properties"]["magic_number"]["pattern"])
+                else:
+                    self.assertEqual(details["properties"]["amount"]["maximum"], solana_executor.MAX_SAFE_RAW_AMOUNT)
+                    self.assertEqual(details["properties"]["slippage_bps"]["maximum"], 10000)
+
     def test_validate_webhook_matches_ingress_rejections(self):
         headers = {**self.headers, "Content-Type": "application/json"}
         valid = json.dumps(MT5_PAYLOAD).encode()
