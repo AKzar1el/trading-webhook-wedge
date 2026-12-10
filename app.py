@@ -485,7 +485,10 @@ class WebhookValidationError(BaseModel):
 class WebhookAcknowledgement(BaseModel):
     status: Literal["simulated", "quote_only", "success", "partially_executed", "execution_unknown"]
     platform: Literal["MT5", "Solana"]
-    details: dict[str, object] = Field(description="Adapter-specific outcome details.")
+    details: dict[str, object] = Field(description=(
+        "Adapter-specific outcome details. MT5 partial and unknown outcomes include "
+        "symbol, action, requested_volume and magic_number (a decimal string) for reconciliation."
+    ))
 
 
 class HealthResponse(BaseModel):
@@ -549,6 +552,13 @@ def _document_operational_responses(responses: dict[int, dict]) -> dict[int, dic
 async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
                        raw_slippage: Decimal | None = Depends(validate_raw_json)):
     if payload.engine == "mt5":
+        # Preserve the validated request context even if the broker result is unavailable.
+        reconciliation = {
+            "symbol": payload.symbol,
+            "action": payload.action,
+            "requested_volume": payload.volume,
+            "magic_number": str(payload.magic_number),
+        }
         try:
             result = await run_in_threadpool(
                 execute_mt5_order,
@@ -563,6 +573,7 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
                 msg += "\nSimulation only; no order sent."
             elif result.get("partial"):
                 status, title = "partially_executed", "Trade Partially Executed (Review Required)"
+                result = {**result, **reconciliation}
                 msg = (
                     f"Platform: MetaTrader 5\nSymbol: {payload.symbol}\nAction: {payload.action.upper()}"
                     f"\nRequested volume: {payload.volume}\nFilled volume: {result['volume']}"
@@ -582,7 +593,7 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
             )
             background_tasks.add_task(notify_safely, "Trade Outcome Unknown (Review Required)", alert, success=False)
             # Acknowledging an ambiguous submission prevents HTTP-error-driven retries.
-            return {"status": "execution_unknown", "platform": "MT5", "details": {"message": msg}}
+            return {"status": "execution_unknown", "platform": "MT5", "details": {**reconciliation, "message": msg}}
         except Exception as e:
             _warn_safely("MT5 execution failed (%s)", type(e).__name__)
             msg = "MetaTrader 5 execution failed; inspect local diagnostics."

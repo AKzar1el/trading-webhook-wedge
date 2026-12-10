@@ -2026,6 +2026,9 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(result["details"]["ticket"], 456)
         self.assertEqual(result["details"]["volume"], 0.04)
         self.assertEqual(result["details"]["requested_volume"], 0.1)
+        self.assertEqual(result["details"]["symbol"], "EURUSD")
+        self.assertEqual(result["details"]["action"], "buy")
+        self.assertEqual(result["details"]["magic_number"], "123456")
         self.assertIs(result["details"]["partial"], True)
         self.assertEqual(self.notification.await_args.args[0], "Trade Partially Executed (Review Required)")
         self.assertIn("Filled volume: 0.04", self.notification.await_args.args[1])
@@ -2062,10 +2065,17 @@ class WebhookTests(unittest.TestCase):
                 self.notification.reset_mock()
                 with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
                     with self.assertLogs(level="WARNING") as logs:
-                        response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
+                        response = self.client.post("/webhook", json={**MT5_PAYLOAD, "magic_number": 2**63 - 1}, headers=self.headers)
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(response.json()["status"], "execution_unknown")
-                self.assertNotIn("ticket", response.json()["details"])
+                details = response.json()["details"]
+                self.assertEqual(details["symbol"], "EURUSD")
+                self.assertEqual(details["action"], "buy")
+                self.assertEqual(details["requested_volume"], 0.1)
+                self.assertEqual(details["magic_number"], str(2**63 - 1))
+                self.assertNotIn("ticket", details)
+                self.assertNotIn("volume", details)
+                self.assertEqual(terminal.order_send.call_args.args[0]["magic"], 2**63 - 1)
                 self.assertNotIn("private broker diagnostic", response.text)
                 self.assertNotIn("private broker diagnostic", "\n".join(logs.output))
                 self.notification.assert_awaited_once()
@@ -2229,7 +2239,10 @@ class ResponseOrderingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(acknowledgement.status, status)
                     self.assertEqual(acknowledgement.platform, "MT5" if payload["engine"] == "mt5" else "Solana")
                     if not isinstance(outcome, Exception):
-                        self.assertEqual(acknowledgement.details, outcome)
+                        expected_details = outcome
+                        if status == "partially_executed":
+                            expected_details = {**outcome, "symbol": "EURUSD", "action": "buy", "magic_number": "123456"}
+                        self.assertEqual(acknowledgement.details, expected_details)
                 else:
                     error = webhook.WebhookError.model_validate(response.json())
                     self.assertTrue(error.detail)
