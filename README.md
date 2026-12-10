@@ -152,7 +152,7 @@ If a streamed quote chunk exceeds the remaining declared length, the adapter clo
 
 The quote client also requests JSON (`Accept: application/json`). An explicitly non-JSON, empty, repeated or comma-containing Content-Type is rejected before the response body is read, with the same redacted HTTP 500 failure. A single `application/json` or JSON-suffixed application media type is accepted with the same ASCII token, parameter syntax and unique parameter-name requirements as webhook ingress. A missing Content-Type remains compatible, but the body must still pass all JSON and quote validation checks.
 
-Quote bodies must contain UTF-8 JSON without a byte-order mark. UTF-16, UTF-32, invalid UTF-8 and BOM-prefixed bodies are rejected with the same redacted HTTP 500 failure, even when the upstream declares a JSON media type. Valid UTF-8 characters may span streamed chunks.
+Quote bodies must contain UTF-8 JSON without a byte-order mark. UTF-16, UTF-32, invalid UTF-8, BOM-prefixed bodies and raw NUL bytes are rejected before JSON parsing with the same redacted HTTP 500 failure, even when the upstream declares a JSON media type. Valid UTF-8 characters may span streamed chunks; ordinary JSON escapes remain supported.
 
 Quote JSON is limited to 64 nested object or array levels, counting the root object as level one. Deeper responses are rejected before recursive JSON decoding with the same redacted HTTP 500 failure; braces and brackets in quoted strings do not count toward the limit.
 

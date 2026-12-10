@@ -12,6 +12,16 @@ _MEDIA_PARAMETER = re.compile(
 )
 
 
+def decode_json_wire_text(body: bytes | bytearray) -> str:
+    """Decode only UTF-8 JSON wire text, without a BOM or literal NUL bytes."""
+    text = body.decode("utf-8")
+    # json.loads(bytes) auto-detects UTF-16/32 and strips a BOM. Raw NUL
+    # cannot occur in valid JSON, but an escaped NUL remains valid JSON syntax.
+    if text.startswith("\ufeff") or "\x00" in text:
+        raise ValueError("Invalid JSON wire encoding.")
+    return text
+
+
 def is_supported_json_media_type(values: list[str]) -> bool:
     """Accept absent or unambiguous JSON media types at either HTTP boundary."""
     if not values:

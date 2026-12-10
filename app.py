@@ -17,7 +17,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 # Import executors
-from json_limits import exceeds_json_depth, exceeds_json_integer_digits, is_supported_json_media_type
+from json_limits import decode_json_wire_text, exceeds_json_depth, exceeds_json_integer_digits, is_supported_json_media_type
 from mt5_executor import MAX_MT5_MAGIC_NUMBER, MT5ExecutionUnknown, execute_mt5_order, has_invalid_symbol_characters, is_valid_mt5_symbol
 from solana_executor import MAX_SAFE_RAW_AMOUNT, WSOL_MINT, execute_solana_swap, is_valid_mint_address, is_valid_raw_amount
 
@@ -164,14 +164,9 @@ class WebhookBodyLimitMiddleware:
         if buffered is None:
             return
 
-        # Python's bytes JSON decoder auto-detects UTF-16/32 and strips BOMs.
-        # Reject those encodings at ingress; raw NUL cannot occur in valid JSON.
         try:
-            text = buffered.decode("utf-8")
-            valid_wire_encoding = not text.startswith("\ufeff") and "\x00" not in text
-        except UnicodeDecodeError:
-            valid_wire_encoding = False
-        if not valid_wire_encoding:
+            text = decode_json_wire_text(buffered)
+        except ValueError:
             response = JSONResponse(status_code=400, content={
                 "detail": "Webhook body must be UTF-8 JSON without a BOM."
             })

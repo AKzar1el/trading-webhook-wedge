@@ -2539,6 +2539,31 @@ class SolanaExecutorTests(unittest.IsolatedAsyncioTestCase):
             quote = await solana_executor._fetch_quote("https://example.test/quote", {})
         self.assertEqual(quote["metadata"]["values"], [int(digits), -int(digits), 2**64 - 1])
 
+    async def test_invalid_quote_wire_encoding_is_rejected_before_json_decoder(self):
+        bodies = (
+            b'\xef\xbb\xbf{"label":"ok"}',
+            b'{"label":"bad\x00value"}',
+            b'{"label":"\xff"}',
+            '{"label":"ok"}'.encode("utf-16-le"),
+            '{"label":"ok"}'.encode("utf-32-be"),
+        )
+        for body in bodies:
+            with self.subTest(body=body):
+                stream = QuoteBodyStream([body[:2], body[2:]])
+                with mock_quote_client(lambda request: httpx.Response(200, stream=stream)), patch.object(
+                    solana_executor.json, "loads", side_effect=AssertionError("Decoder must not be called")
+                ) as decoder:
+                    with self.assertRaisesRegex(RuntimeError, "UTF-8 JSON"):
+                        await solana_executor._fetch_quote("https://example.test/quote", {})
+                decoder.assert_not_called()
+                self.assertTrue(stream.closed)
+
+    async def test_quote_wire_validation_preserves_escaped_nul(self):
+        body = b'{"label":"escaped\\u0000value"}'
+        with mock_quote_client(lambda request: httpx.Response(200, content=body)):
+            quote = await solana_executor._fetch_quote("https://example.test/quote", {})
+        self.assertEqual(quote, {"label": "escaped\x00value"})
+
     async def test_excessive_quote_nesting_is_rejected_before_decoder(self):
         for prefix, suffix in (("[", "]"), ('{"child":', "}")):
             for depth in (64, 1100):
