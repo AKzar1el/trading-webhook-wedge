@@ -5,7 +5,7 @@ import json
 import logging
 import re
 from contextvars import ContextVar
-from decimal import Decimal, DecimalException
+from decimal import Context, Decimal, DecimalException, InvalidOperation
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Depends, Request
 from fastapi.exceptions import RequestValidationError
@@ -324,6 +324,12 @@ def _reject_json_constant(_value: str):
     raise ValueError("Non-standard JSON constant.")
 
 
+def _parse_json_decimal(value: str) -> Decimal:
+    # Decimal construction is exact, but unrepresentable exponents can produce
+    # NaN instead of raising if the caller has disabled the InvalidOperation trap.
+    return Decimal(value, context=Context(traps=[InvalidOperation]))
+
+
 async def validate_raw_json(request: Request) -> Decimal | None:
     # FastAPI's decoded body has already lost duplicate keys and decimal precision.
     # Inspect the cached raw bytes before allowing adapter dispatch.
@@ -332,7 +338,7 @@ async def validate_raw_json(request: Request) -> Decimal | None:
         return
     try:
         raw = json.loads(
-            body, object_pairs_hook=_unique_json_object, parse_float=Decimal,
+            body, object_pairs_hook=_unique_json_object, parse_float=_parse_json_decimal,
             parse_constant=_reject_json_constant,
         )
     except _DuplicateJSONMember:

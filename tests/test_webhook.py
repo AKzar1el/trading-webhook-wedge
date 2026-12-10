@@ -3,7 +3,7 @@ import json
 import logging
 import os
 import unittest
-from decimal import Decimal, DefaultContext, ROUND_UP, localcontext
+from decimal import Decimal, DefaultContext, InvalidOperation, ROUND_UP, localcontext
 from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, PropertyMock, patch
@@ -1004,6 +1004,34 @@ class WebhookTests(unittest.TestCase):
                             self.assertEqual(response.status_code, 422, response.text)
                             self.assertEqual(response.json(), expected)
                             self.assertEqual(response.headers.get("cache-control"), "no-store")
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            self.notification.assert_not_awaited()
+
+    def test_unrepresentable_json_decimals_are_rejected_independently_of_context(self):
+        expected = {"detail": [{
+            "loc": ["body"], "msg": "Invalid JSON body", "type": "json_invalid",
+        }]}
+        headers = {**self.headers, "Content-Type": "application/json"}
+        with patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:
+            for trap in (True, False):
+                with localcontext() as context:
+                    context.traps[InvalidOperation] = trap
+                    for exponent in ("9" * 32, "-" + "9" * 32):
+                        number = "1e" + exponent
+                        for payload in (MT5_PAYLOAD, SOLANA_PAYLOAD):
+                            bodies = (
+                                json.dumps(payload)[:-1] + ',"slippage":' + number + '}',
+                                json.dumps(payload)[:-1] + ',"private-field":[' + number + ']}',
+                                number,
+                            )
+                            for body in bodies:
+                                with self.subTest(trap=trap, body=body):
+                                    response = self.client.post("/webhook", content=body, headers=headers)
+                                    self.assertEqual(response.status_code, 422, response.text)
+                                    self.assertEqual(response.json(), expected)
+                                    self.assertEqual(response.headers.get("cache-control"), "no-store")
             mt5.assert_not_called()
             solana.assert_not_awaited()
             self.notification.assert_not_awaited()
