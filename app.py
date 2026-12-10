@@ -517,7 +517,10 @@ class WebhookValidationResult(BaseModel):
 class WebhookSimulationResult(BaseModel):
     status: Literal["simulated"]
     platform: Literal["MT5", "Solana"]
-    details: dict[str, object] = Field(description="Offline acknowledgement details; no execution or quote.")
+    details: dict[str, object] = Field(description=(
+        "Offline acknowledgement details including the MT5 magic_number (decimal string) "
+        "or Solana slippage_bps (whole basis points); no execution or quote."
+    ))
 
 
 class HealthResponse(BaseModel):
@@ -723,15 +726,18 @@ async def validate_alert(payload: AlertPayload):
     openapi_extra=_REQUEST_ID_OPENAPI,
     responses=_document_webhook_responses({200: {}, **_webhook_ingress_responses()}),
 )
-async def simulate_alert(payload: AlertPayload):
+async def simulate_alert(payload: AlertPayload, raw_slippage: Decimal | None = Depends(validate_raw_json)):
     if payload.engine == "mt5":
         return WebhookSimulationResult(
             status="simulated", platform="MT5",
-            details=simulated_mt5_details(payload.symbol, payload.action, payload.volume),
+            details=simulated_mt5_details(payload.symbol, payload.action, payload.volume, payload.magic_number),
         )
     return WebhookSimulationResult(
         status="simulated", platform="Solana",
-        details=simulated_solana_details(payload.symbol, payload.action, int(payload.volume)),
+        details=simulated_solana_details(
+            payload.symbol, payload.action, int(payload.volume),
+            raw_slippage if raw_slippage is not None else payload.slippage,
+        ),
     )
 
 

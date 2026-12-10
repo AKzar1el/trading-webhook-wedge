@@ -312,6 +312,30 @@ class WebhookTests(unittest.TestCase):
             solana.assert_not_awaited()
         self.notification.assert_not_awaited()
 
+    def test_simulation_exposes_exact_adapter_intent(self):
+        headers = {**self.headers, "Content-Type": "application/json"}
+        mt5_body = json.dumps({**MT5_PAYLOAD, "magic_number": 2**63 - 1})
+        solana_body = json.dumps(SOLANA_PAYLOAD)[:-1] + ',"slippage":0.289999999999999999999999999999}'
+        cases = ((mt5_body, "magic_number", str(2**63 - 1)),
+                 (solana_body, "slippage_bps", 28),
+                 (json.dumps(MT5_PAYLOAD), "magic_number", "123456"),
+                 (json.dumps(SOLANA_PAYLOAD), "slippage_bps", 100))
+        for body, field, expected in cases:
+            with self.subTest(field=field, expected=expected):
+                ordinary = self.client.post("/webhook", content=body, headers=headers)
+                self.assertEqual(ordinary.status_code, 200, ordinary.text)
+                self.assertEqual(ordinary.json()["details"][field], expected)
+                with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1", "WEDGE_ENABLE_SOLANA_QUOTES": "1"}), \
+                        patch.object(webhook, "execute_mt5_order") as mt5, \
+                        patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:
+                    self.notification.reset_mock()
+                    rehearsal = self.client.post("/webhook/simulate", content=body, headers=headers)
+                    self.assertEqual(rehearsal.status_code, 200, rehearsal.text)
+                    self.assertEqual(rehearsal.json(), ordinary.json())
+                    mt5.assert_not_called()
+                    solana.assert_not_awaited()
+                    self.notification.assert_not_awaited()
+
     def test_validate_webhook_matches_ingress_rejections(self):
         headers = {**self.headers, "Content-Type": "application/json"}
         valid = json.dumps(MT5_PAYLOAD).encode()

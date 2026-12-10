@@ -101,7 +101,7 @@ curl --fail --silent --show-error \
   http://127.0.0.1:8000/webhook/simulate
 ```
 
-The acknowledgement contains normalized MT5 symbol, action and lot size, or the Solana input/output mints and raw input amount. It is not a market or fill simulation: it supplies no price, quote, order ticket or transaction signature. Use this endpoint to test acknowledgement parsing, not to infer execution readiness. The canonical operation is documented in `/docs`.
+The acknowledgement contains normalized MT5 symbol, action, lot size and `magic_number` (a decimal string so all 64-bit identifier digits survive JavaScript parsing), or the Solana input/output mints, raw input amount and `slippage_bps` (whole basis points, rounded down exactly as in the quote path). For example, a Solana slippage of 1.139% produces `slippage_bps: 113`. Both the explicit rehearsal and ordinary simulated webhook include these fields. It is not a market or fill simulation: it supplies no price, quote, order ticket or transaction signature. Use this endpoint to verify normalized request intent and acknowledgement parsing, not to infer execution readiness. The canonical operation is documented in `/docs`.
 
 ### Correlate relay requests with acknowledgements
 

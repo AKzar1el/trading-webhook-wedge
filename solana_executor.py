@@ -187,7 +187,18 @@ def _swap_mints(token_address: str, action: str) -> tuple[str, str]:
     return (WSOL_MINT, token_address) if action == "buy" else (token_address, WSOL_MINT)
 
 
-def simulated_solana_details(token_address: str, action: str, amount: int) -> dict:
+def _slippage_basis_points(slippage: int | float | Decimal) -> int:
+    # Share the exact quote conversion with offline rehearsal; the integer
+    # quotient is at most 10000 and must not inherit the caller's context.
+    bps_context = Context(
+        prec=5, Emin=0, Emax=4, rounding=ROUND_DOWN, clamp=0,
+        flags=[], traps=[InvalidOperation, DivisionByZero, Overflow],
+    )
+    return int(bps_context.divide_int(Decimal(str(slippage)), Decimal("0.01")))
+
+
+def simulated_solana_details(token_address: str, action: str, amount: int,
+                             slippage: int | float | Decimal = 1.0) -> dict:
     """Build the offline acknowledgement for a validated alert; never request a quote."""
     input_mint, output_mint = _swap_mints(token_address, action)
     return {
@@ -195,6 +206,7 @@ def simulated_solana_details(token_address: str, action: str, amount: int) -> di
         "input_mint": input_mint,
         "output_mint": output_mint,
         "amount": amount,
+        "slippage_bps": _slippage_basis_points(slippage),
         "comment": "Simulation only; no transaction sent."
     }
 
@@ -217,7 +229,7 @@ async def execute_solana_swap(token_address: str, action: str, amount: float, sl
     
     # Quotes are public data; a wallet private key is neither needed nor accepted.
     if solana_execution_mode() == "simulated":
-        return simulated_solana_details(token_address, action, amount)
+        return simulated_solana_details(token_address, action, amount, slippage)
 
     input_mint, output_mint = _swap_mints(token_address, action)
 
@@ -226,13 +238,7 @@ async def execute_solana_swap(token_address: str, action: str, amount: float, sl
     # For SOL, decimals is 9. For USDC, it is 6.
     # This is a basic illustration.
     quote_url = "https://quote-api.jup.ag/v6/quote"
-    # The integer quotient is at most 10000. Explicit context settings avoid
-    # inheriting even a customized decimal.DefaultContext from the host.
-    bps_context = Context(
-        prec=5, Emin=0, Emax=4, rounding=ROUND_DOWN, clamp=0,
-        flags=[], traps=[InvalidOperation, DivisionByZero, Overflow],
-    )
-    slippage_bps = int(bps_context.divide_int(Decimal(str(slippage)), Decimal("0.01")))
+    slippage_bps = _slippage_basis_points(slippage)
     
     # Bound total upstream delivery time, not just individual HTTPX operations.
     quote_data = await asyncio.wait_for(
