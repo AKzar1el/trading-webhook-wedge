@@ -4,6 +4,7 @@ import json
 import math
 from decimal import Context, Decimal, DivisionByZero, InvalidOperation, Overflow, ROUND_DOWN
 import httpx
+from http_framing import HTTPBodyTooLarge, InvalidHTTPFraming, declared_body_length
 from json_limits import decode_json_wire_text, exceeds_json_depth, is_supported_json_media_type
 
 BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -121,31 +122,13 @@ def _validate_quote(quote, input_mint, output_mint, amount, slippage_bps):
 
 
 def _declared_quote_length(headers: httpx.Headers) -> int | None:
-    lengths = headers.get_list("content-length")
-    transfer_encodings = headers.get_list("transfer-encoding")
-    # Accept only framing that the quote transport can unambiguously decode.
-    if transfer_encodings:
-        if lengths:
-            raise RuntimeError("Solana quote has conflicting response framing.")
-        # Reject Unicode lookalikes before case normalization.
-        if (
-            len(transfer_encodings) != 1 or not transfer_encodings[0].isascii()
-            or transfer_encodings[0].strip(" \t").lower() != "chunked"
-        ):
-            raise RuntimeError("Solana quote has unsupported transfer encoding.")
-    if not lengths:
-        return None
-    if len(lengths) != 1:
-        raise RuntimeError("Solana quote has ambiguous content length.")
-    value = lengths[0].strip(" \t")
-    if not value.isascii() or not value.isdecimal():
-        raise RuntimeError("Solana quote has invalid content length.")
-    # Compare digits without converting an arbitrarily large header to int.
-    digits = value.lstrip("0") or "0"
-    maximum = str(MAX_QUOTE_BODY_BYTES)
-    if len(digits) > len(maximum) or (len(digits) == len(maximum) and digits > maximum):
-        raise RuntimeError("Solana quote exceeds the response body limit.")
-    return int(digits)
+    try:
+        return declared_body_length(headers.get_list("content-length"),
+                                    headers.get_list("transfer-encoding"), MAX_QUOTE_BODY_BYTES)
+    except InvalidHTTPFraming as exc:
+        raise RuntimeError(f"Solana quote has {exc}") from None
+    except HTTPBodyTooLarge:
+        raise RuntimeError("Solana quote exceeds the response body limit.") from None
 
 
 async def _fetch_quote(url, params):

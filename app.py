@@ -17,6 +17,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 # Import executors
+from http_framing import HTTPBodyTooLarge, InvalidHTTPFraming, declared_body_length
 from json_limits import decode_json_wire_text, exceeds_json_depth, exceeds_json_integer_digits, is_supported_json_media_type
 from mt5_executor import MAX_MT5_MAGIC_NUMBER, MT5ExecutionUnknown, execute_mt5_order, has_invalid_symbol_characters, is_valid_mt5_symbol
 from solana_executor import MAX_SAFE_RAW_AMOUNT, WSOL_MINT, execute_solana_swap, is_valid_mint_address, is_valid_raw_amount
@@ -39,28 +40,13 @@ def _declared_webhook_length(headers: Headers) -> int | None:
     # Webhooks require a complete representation, not a partial upload.
     if "content-range" in headers:
         raise _InvalidWebhookFraming()
-    lengths = headers.getlist("content-length")
-    transfers = headers.getlist("transfer-encoding")
-    # ASGI removes chunk framing, but unsupported or ambiguous transfer codings
-    # must not reach the JSON parser even when Content-Length is absent.
-    if transfers and (
-        lengths or len(transfers) != 1 or not transfers[0].isascii()
-        or transfers[0].strip(" \t").lower() != "chunked"
-    ):
-        raise _InvalidWebhookFraming()
-    if not lengths:
-        return None
-    if len(lengths) != 1:
-        raise _InvalidWebhookFraming()
-    value = lengths[0].strip(" \t")
-    if not value.isascii() or not value.isdecimal():
-        raise _InvalidWebhookFraming()
-    # Compare decimal digits without converting an arbitrarily large header to int.
-    digits = value.lstrip("0") or "0"
-    maximum = str(MAX_WEBHOOK_BODY_BYTES)
-    if len(digits) > len(maximum) or (len(digits) == len(maximum) and digits > maximum):
-        raise _WebhookBodyTooLarge()
-    return int(digits)
+    try:
+        return declared_body_length(headers.getlist("content-length"),
+                                    headers.getlist("transfer-encoding"), MAX_WEBHOOK_BODY_BYTES)
+    except InvalidHTTPFraming:
+        raise _InvalidWebhookFraming() from None
+    except HTTPBodyTooLarge:
+        raise _WebhookBodyTooLarge() from None
 
 
 class WebhookBodyLimitMiddleware:

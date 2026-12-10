@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 import app as webhook
 import mt5_executor
 import solana_executor
+from http_framing import HTTPBodyTooLarge, InvalidHTTPFraming, declared_body_length
 
 
 MT5_PAYLOAD = {"engine": "mt5", "symbol": "EURUSD", "action": "buy", "volume": 0.1}
@@ -92,6 +93,31 @@ class QuoteBodyStream(httpx.AsyncByteStream):
 
     async def aclose(self):
         self.closed = True
+
+
+class HTTPFramingTests(unittest.TestCase):
+    def test_shared_parser_accepts_only_unambiguous_bounded_lengths(self):
+        for maximum in (webhook.MAX_WEBHOOK_BODY_BYTES, solana_executor.MAX_QUOTE_BODY_BYTES):
+            for lengths, transfers, expected in (
+                ([], [], None), ([], ["\tCHUNKED "], None),
+                (["0"], [], 0), (["0" * 5000 + str(maximum)], [], maximum),
+                ([f" \t{maximum}\t "], [], maximum),
+            ):
+                with self.subTest(maximum=maximum, lengths=lengths, transfers=transfers):
+                    self.assertEqual(declared_body_length(lengths, transfers, maximum), expected)
+            for lengths, transfers in (
+                (["1"], ["chunked"]), (["1", "1"], []), (["1, 1"], []),
+                ([""], []), (["+1"], []), (["\u0661"], []), (["1\n"], []),
+                ([], ["chun\u212aed"]), ([], ["chunked", "chunked"]),
+                ([], ["chunked, gzip"]), ([], [""]),
+            ):
+                with self.subTest(maximum=maximum, lengths=lengths, transfers=transfers):
+                    with self.assertRaises(InvalidHTTPFraming):
+                        declared_body_length(lengths, transfers, maximum)
+            for length in (str(maximum + 1), "9" * 5000):
+                with self.subTest(maximum=maximum, prefix=length[:16]):
+                    with self.assertRaises(HTTPBodyTooLarge):
+                        declared_body_length([length], [], maximum)
 
 
 class WebhookTests(unittest.TestCase):
