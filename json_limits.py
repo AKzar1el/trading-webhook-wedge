@@ -5,15 +5,44 @@ _JSON_NUMBER = re.compile(r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 _JSON_MEDIA_TYPE = re.compile(r"application/(?:json|[!#$%&'*+.^_`|~0-9a-z-]+\+json)")
 
 
+_HTTP_TOKEN = r"[!#$%&'*+.^_\x60|~0-9A-Za-z-]+"
+_QUOTED_PARAMETER = r'"(?:[^\x00-\x08\x0a-\x1f\x7f"\\]|\\[^\x00-\x08\x0a-\x1f\x7f])*"'
+_MEDIA_PARAMETER = re.compile(
+    rf";[ \t]*(?:({_HTTP_TOKEN})[ \t]*=[ \t]*(?:{_HTTP_TOKEN}|{_QUOTED_PARAMETER})[ \t]*)?"
+)
+
+
 def is_supported_json_media_type(values: list[str]) -> bool:
-    """Accept absent or unambiguous ASCII JSON media types at either HTTP boundary."""
+    """Accept absent or unambiguous JSON media types at either HTTP boundary."""
     if not values:
         return True
     if len(values) != 1 or "," in values[0]:
         return False
-    media_type = values[0].partition(";")[0].strip(" \t")
+    value = values[0].strip(" \t")
+    media_type, separator, _ = value.partition(";")
+    position = len(media_type)
+    media_type = media_type.strip(" \t")
     # Unicode lowercasing can turn a non-ASCII token into an ASCII lookalike.
-    return media_type.isascii() and _JSON_MEDIA_TYPE.fullmatch(media_type.lower()) is not None
+    if not media_type.isascii() or _JSON_MEDIA_TYPE.fullmatch(media_type.lower()) is None:
+        return False
+    if not separator:
+        return True
+
+    # Parse complete parameters, including quoted semicolons and escapes.
+    # Repeated names are ambiguous even when their values happen to agree.
+    seen = set()
+    while position < len(value):
+        match = _MEDIA_PARAMETER.match(value, position)
+        if match is None:
+            return False
+        name = match.group(1)
+        if name is not None:
+            name = name.lower()
+            if name in seen:
+                return False
+            seen.add(name)
+        position = match.end()
+    return True
 
 
 def exceeds_json_depth(text: str, maximum: int) -> bool:

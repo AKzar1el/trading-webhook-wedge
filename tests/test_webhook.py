@@ -501,6 +501,12 @@ class WebhookTests(unittest.TestCase):
             [b"application/json", b"text/plain"],
             [b"application/json, text/plain"],
             [b"application/json; charset=utf-8, text/plain"],
+            [b"application/json; charset"],
+            [b"application/json; charset="],
+            [b'application/json; profile="unterminated'],
+            [b"application/json; charset=utf-8; CHARSET=latin-1"],
+            [b"application/json; profile=one; profile=one"],
+            [b"application/json; profile=bad\x00value"],
         )
         for values in media_types:
             for key, configured_key, expected in (
@@ -529,7 +535,9 @@ class WebhookTests(unittest.TestCase):
 
     def test_json_webhook_media_types_remain_compatible(self):
         for media_type in ("application/json", "Application/JSON; charset=utf-8",
-                           "application/vnd.wedge+json"):
+                           "application/vnd.wedge+json",
+                           'application/json; profile="a;b"; charset="utf-8"',
+                           'application/json; profile="a\\"b"'):
             with self.subTest(media_type=media_type):
                 headers = {**self.headers, "Content-Type": media_type}
                 response = self.client.post("/webhook", content=json.dumps(MT5_PAYLOAD), headers=headers)
@@ -1694,7 +1702,13 @@ class WebhookTests(unittest.TestCase):
         for values in (["text/html"], ["text/json"], [""], [" \t"],
                        ["application/json, application/json"],
                        ["application/json", "application/json"], ["application/+json"],
-                       [b"application/\xe2\x84\xaa+json"]):
+                       [b"application/\xe2\x84\xaa+json"],
+                       ["application/json; charset"],
+                       ["application/json; charset="],
+                       ['application/json; profile="unterminated'],
+                       ["application/json; charset=utf-8; CHARSET=latin-1"],
+                       ["application/json; profile=one; profile=one"],
+                       [b"application/json; profile=bad\x00value"]):
             with self.subTest(values=values):
                 stream = QuoteBodyStream([b"unread"])
                 headers = [(b"content-type", value.encode("ascii") if isinstance(value, str) else value)
@@ -1710,7 +1724,9 @@ class WebhookTests(unittest.TestCase):
 
     def test_json_quote_media_type_remains_compatible(self):
         for media_type in (None, "application/json", " Application/JSON; charset=utf-8 ",
-                           "application/vnd.jupiter+json"):
+                           "application/vnd.jupiter+json",
+                           'application/json; profile="a;b"; charset="utf-8"',
+                           'application/json; profile="a\\"b"'):
             with self.subTest(media_type=media_type):
                 def handler(request):
                     body = json.dumps(quote_for_request(request)).encode()
