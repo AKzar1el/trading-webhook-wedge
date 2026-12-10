@@ -19,8 +19,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 # Import executors
 from http_framing import HTTPBodyTooLarge, InvalidHTTPFraming, declared_body_length
 from json_limits import decode_json_wire_text, exceeds_json_depth, exceeds_json_integer_digits, is_supported_json_media_type
-from mt5_executor import MAX_MT5_MAGIC_NUMBER, MT5ExecutionUnknown, execute_mt5_order, has_invalid_symbol_characters, is_valid_mt5_symbol
-from solana_executor import MAX_SAFE_RAW_AMOUNT, WSOL_MINT, execute_solana_swap, is_valid_mint_address, is_valid_raw_amount
+from mt5_executor import MAX_MT5_MAGIC_NUMBER, MT5ExecutionUnknown, execute_mt5_order, has_invalid_symbol_characters, is_valid_mt5_symbol, mt5_execution_mode
+from solana_executor import MAX_SAFE_RAW_AMOUNT, WSOL_MINT, execute_solana_swap, is_valid_mint_address, is_valid_raw_amount, solana_execution_mode
 
 MAX_WEBHOOK_BODY_BYTES = 16 * 1024
 MAX_WEBHOOK_JSON_DEPTH = 64
@@ -81,7 +81,7 @@ class WebhookBodyLimitMiddleware:
             path = path[len(root_path):]
         is_webhook = scope["method"] == "POST" and path in ("/webhook", "/webhook/")
         is_probe = scope["method"] in ("GET", "HEAD") and path in (
-            "/health", "/health/", "/ready", "/ready/"
+            "/health", "/health/", "/ready", "/ready/", "/capabilities", "/capabilities/"
         )
         if is_webhook or is_probe:
             original_send = send
@@ -499,6 +499,15 @@ class ReadinessResponse(BaseModel):
     status: Literal["ready"]
 
 
+class AdapterCapabilities(BaseModel):
+    mt5: Literal["simulated", "live_enabled", "live_unavailable"] = Field(
+        description="Configured MT5 mode and local library availability, not terminal or broker readiness."
+    )
+    solana: Literal["simulated", "quote_only"] = Field(
+        description="Configured Solana mode; neither mode signs or submits transactions."
+    )
+
+
 def _document_operational_responses(responses: dict[int, dict]) -> dict[int, dict]:
     # Document the middleware's existing cache policy without changing responses.
     return {
@@ -656,3 +665,22 @@ async def readiness_check():
     # Check ingress configuration without accessing either trading adapter.
     _require_configured_api_key()
     return {"status": "ready"}
+
+
+@app.api_route("/capabilities/", methods=["GET", "HEAD"], dependencies=[Depends(get_api_key)], include_in_schema=False)
+@app.head("/capabilities", dependencies=[Depends(get_api_key)], include_in_schema=False)
+@app.get(
+    "/capabilities", response_model=AdapterCapabilities, dependencies=[Depends(get_api_key)],
+    description=(
+        "Read-only snapshot of configured adapter modes and MT5 library availability. "
+        "Does not dispatch an alert, connect to a terminal, request a quote or send a notification. "
+        "Not a provider connectivity check or a guarantee of future request behavior."
+    ),
+    responses=_document_operational_responses({
+        200: {},
+        403: {"model": WebhookError, "description": "Missing, invalid or ambiguous webhook key."},
+        503: {"model": WebhookError, "description": "Webhook authentication is not configured correctly."},
+    }),
+)
+async def adapter_capabilities():
+    return AdapterCapabilities(mt5=mt5_execution_mode(), solana=solana_execution_mode())

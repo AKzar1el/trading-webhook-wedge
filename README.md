@@ -67,6 +67,14 @@ Probe responses and handled webhook POST responses include `Cache-Control: no-st
 
 The OpenAPI contract at `/openapi.json` describes the canonical GET probe responses: `{"status":"online"}` for liveness, `{"status":"ready"}` for readiness, and a JSON `detail` error for HTTP 503 readiness failures.
 
+Before sending a test alert, use the authenticated, read-only `GET /capabilities` preflight to check the currently configured adapter modes without submitting a webhook. For example (Bash, with the key already configured in your shell):
+
+```bash
+curl --fail --silent --show-error -H "X-Wedge-Key: $WEDGE_API_KEY" http://127.0.0.1:8000/capabilities
+```
+
+With both opt-in flags disabled, the response is `{"mt5":"simulated","solana":"simulated"}`. MT5 may instead report `live_enabled` (explicit opt-in and local MT5 library available) or `live_unavailable` (explicit opt-in but library unavailable; requests fail rather than simulate). Solana may report `quote_only` when its explicit flag is enabled; it never signs or submits transactions. For offline practice, require `simulated` for both adapters and disable notification settings. The preflight does not contact the terminal, broker, quote provider or notification services, and is only a snapshot, not a guarantee of later request behavior or connectivity. It accepts `HEAD` and the trailing-slash alias, requires exactly one valid `X-Wedge-Key`, and returns `Cache-Control: no-store` on successes and authentication failures. Missing/invalid keys return 403; missing/invalid server key configuration returns 503. The canonical GET contract is documented in OpenAPI.
+
 ---
 
 ## 🎯 Connecting to TradingView

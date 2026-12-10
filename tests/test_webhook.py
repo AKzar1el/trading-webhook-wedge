@@ -141,6 +141,59 @@ class WebhookTests(unittest.TestCase):
     def test_health_is_available_without_key(self):
         self.assertEqual(self.client.get("/health").json(), {"status": "online"})
 
+    def test_capabilities_reports_effective_modes_without_dispatch(self):
+        with patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:
+            for flag, available, mt5_mode, solana_mode in (
+                ("0", False, "simulated", "simulated"),
+                ("true", True, "simulated", "simulated"),
+                (" 1 ", True, "simulated", "simulated"),
+                ("1", False, "live_unavailable", "quote_only"),
+                ("1", True, "live_enabled", "quote_only"),
+            ):
+                with self.subTest(flag=flag, available=available), patch.dict(os.environ, {
+                    "WEDGE_ENABLE_LIVE_MT5": flag, "WEDGE_ENABLE_SOLANA_QUOTES": flag,
+                }), patch.object(mt5_executor, "MT5_AVAILABLE", available):
+                    response = self.client.get("/capabilities", headers=self.headers)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json(), {"mt5": mt5_mode, "solana": solana_mode})
+                    self.assertEqual(response.headers["cache-control"], "no-store")
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+        self.notification.assert_not_awaited()
+
+    def test_capabilities_requires_single_valid_key_and_never_redirects(self):
+        for root_path in ("", "/edge"):
+            with TestClient(webhook.app, root_path=root_path, follow_redirects=False) as client:
+                for path in ("/capabilities", "/capabilities/"):
+                    for method in ("GET", "HEAD"):
+                        for headers, expected in (
+                            ({}, 403), ({"X-Wedge-Key": "wrong"}, 403),
+                            ([("X-Wedge-Key", "unit-test-only")] * 2, 403), (self.headers, 200),
+                        ):
+                            with self.subTest(root_path=root_path, path=path, method=method, expected=expected):
+                                response = client.request(method, root_path + path, headers=headers)
+                                self.assertEqual(response.status_code, expected)
+                                self.assertEqual(response.headers["cache-control"], "no-store")
+                                self.assertNotIn("location", response.headers)
+                                if method == "HEAD":
+                                    self.assertEqual(response.content, b"")
+                        with patch.object(webhook, "API_KEY", ""):
+                            response = client.request(method, root_path + path, headers=self.headers)
+                            self.assertEqual(response.status_code, 503)
+                            self.assertEqual(response.headers["cache-control"], "no-store")
+
+    def test_openapi_documents_capabilities(self):
+        schema = self.client.get("/openapi.json").json()
+        operation = schema["paths"]["/capabilities"]["get"]
+        self.assertIn("security", operation)
+        self.assertEqual(set(operation["responses"]), {"200", "403", "503"})
+        for response in operation["responses"].values():
+            self.assertIn("Cache-Control", response["headers"])
+        modes = schema["components"]["schemas"]["AdapterCapabilities"]["properties"]
+        self.assertEqual(set(modes["mt5"]["enum"]), {"simulated", "live_enabled", "live_unavailable"})
+        self.assertEqual(set(modes["solana"]["enum"]), {"simulated", "quote_only"})
+
     def test_probe_methods_and_slash_aliases_do_not_redirect_or_dispatch(self):
         with patch.object(webhook, "execute_mt5_order") as mt5, \
                 patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:

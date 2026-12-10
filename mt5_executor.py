@@ -5,6 +5,7 @@ import logging
 import json
 import unicodedata
 from threading import Lock
+from typing import Literal
 
 # Safe import of MetaTrader5 since it is Windows-only
 MT5_AVAILABLE = False
@@ -77,6 +78,13 @@ def is_valid_mt5_symbol(symbol: object) -> bool:
     )
 
 
+def mt5_execution_mode() -> Literal["simulated", "live_enabled", "live_unavailable"]:
+    """Report the configured mode without contacting the terminal."""
+    if os.getenv("WEDGE_ENABLE_LIVE_MT5", "") != "1":
+        return "simulated"
+    return "live_enabled" if MT5_AVAILABLE else "live_unavailable"
+
+
 def execute_mt5_order(symbol: str, action: str, volume: float, magic: int = 123456):
     """
     Connects to the MT5 terminal and places a market order.
@@ -88,7 +96,8 @@ def execute_mt5_order(symbol: str, action: str, volume: float, magic: int = 1234
     if not is_valid_mt5_symbol(symbol):
         raise ValueError("Invalid MT5 symbol.")
 
-    if os.getenv("WEDGE_ENABLE_LIVE_MT5", "") != "1":
+    mode = mt5_execution_mode()
+    if mode == "simulated":
         return {
             "mock": True,
             "symbol": symbol,
@@ -97,7 +106,7 @@ def execute_mt5_order(symbol: str, action: str, volume: float, magic: int = 1234
             "comment": "Simulation only; no order sent."
         }
 
-    if not MT5_AVAILABLE:
+    if mode == "live_unavailable":
         raise RuntimeError("Live MT5 execution requested but MT5 is unavailable.")
 
     # MT5 uses a shared terminal connection; serialize initialize/send/shutdown.

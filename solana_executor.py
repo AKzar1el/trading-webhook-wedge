@@ -3,6 +3,7 @@ import os
 import json
 import math
 from decimal import Context, Decimal, DivisionByZero, InvalidOperation, Overflow, ROUND_DOWN
+from typing import Literal
 import httpx
 from http_framing import HTTPBodyTooLarge, InvalidHTTPFraming, declared_body_length
 from json_limits import decode_json_wire_text, exceeds_json_depth, is_supported_json_media_type
@@ -177,6 +178,11 @@ async def _fetch_quote(url, params):
             )
 
 
+def solana_execution_mode() -> Literal["simulated", "quote_only"]:
+    """Report the configured mode without making a quote request."""
+    return "quote_only" if os.getenv("WEDGE_ENABLE_SOLANA_QUOTES", "") == "1" else "simulated"
+
+
 async def execute_solana_swap(token_address: str, action: str, amount: float, slippage: int | float | Decimal = 1.0):
     """
     Simulates a swap or retrieves a quote. Never signs or sends transactions.
@@ -197,7 +203,7 @@ async def execute_solana_swap(token_address: str, action: str, amount: float, sl
     output_mint = token_address if action.lower() == "buy" else WSOL_MINT
     
     # Quotes are public data; a wallet private key is neither needed nor accepted.
-    if os.getenv("WEDGE_ENABLE_SOLANA_QUOTES", "") != "1":
+    if solana_execution_mode() == "simulated":
         return {
             "mock": True,
             "input_mint": input_mint,
