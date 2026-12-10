@@ -214,6 +214,78 @@ class WebhookTests(unittest.TestCase):
             solana.assert_not_awaited()
         self.notification.assert_not_awaited()
 
+    def test_relay_request_id_correlates_authenticated_webhook_responses(self):
+        header = "X-Wedge-Request-ID"
+        with patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:
+            for root_path in ("", "/edge"):
+                with TestClient(webhook.app, root_path=root_path, follow_redirects=False) as client:
+                    for path in ("/webhook", "/webhook/validate", "/webhook/simulate"):
+                        for suffix in ("", "/"):
+                            url = root_path + path + suffix
+                            for payload in (MT5_PAYLOAD, SOLANA_PAYLOAD):
+                                with self.subTest(url=url, engine=payload["engine"]):
+                                    # Invalid payloads must be attributable without echoing their contents.
+                                    response = client.post(url, json={**payload, "volume": 0},
+                                                           headers={**self.headers, header: "relay:alert-01"})
+                                    self.assertEqual(response.status_code, 422)
+                                    self.assertEqual(response.headers[header], "relay:alert-01")
+                                    self.assertEqual(response.headers["cache-control"], "no-store")
+                                    if path != "/webhook":
+                                        response = client.post(url, json=payload,
+                                                               headers={**self.headers, header: "B" * 128})
+                                        self.assertEqual(response.status_code, 200)
+                                        self.assertEqual(response.headers[header], "B" * 128)
+                                        response = client.post(url, json=payload, headers=self.headers)
+                                        self.assertNotIn(header, response.headers)
+                        unsupported = client.post(root_path + path, content=b"x",
+                                                  headers={**self.headers, header: "relay-02", "Content-Type": "text/plain"})
+                        self.assertEqual(unsupported.status_code, 415)
+                        self.assertEqual(unsupported.headers[header], "relay-02")
+                    self.assertNotIn(header, client.get(root_path + "/health", headers={header: "relay-02"}).headers)
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+        self.notification.assert_not_awaited()
+
+    def test_invalid_or_unauthenticated_relay_request_ids_are_not_echoed(self):
+        header = "X-Wedge-Request-ID"
+        with patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:
+            for path in ("/webhook", "/webhook/validate", "/webhook/simulate"):
+                for values in (("",), ("a b",), ("a,b",), ("x" * 129,), ("id!",), ("same", "same")):
+                    with self.subTest(path=path, values=values):
+                        headers = list(self.headers.items()) + [(header, value) for value in values]
+                        response = self.client.post(path, json=MT5_PAYLOAD, headers=headers)
+                        self.assertEqual(response.status_code, 400)
+                        self.assertNotIn(header, response.headers)
+                        self.assertEqual(response.json(), {"detail": "Invalid webhook request ID."})
+                response = self.client.post(path, json=MT5_PAYLOAD, headers={header: "relay-01"})
+                self.assertEqual(response.status_code, 403)
+                self.assertNotIn(header, response.headers)
+                with patch.object(webhook, "API_KEY", ""):
+                    response = self.client.post(path, json=MT5_PAYLOAD, headers={**self.headers, header: "relay-01"})
+                self.assertEqual(response.status_code, 503)
+                self.assertNotIn(header, response.headers)
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+        self.notification.assert_not_awaited()
+
+    def test_openapi_documents_optional_relay_request_id(self):
+        paths = self.client.get("/openapi.json").json()["paths"]
+        for path in ("/webhook", "/webhook/validate", "/webhook/simulate"):
+            operation = paths[path]["post"]
+            param = next(p for p in operation["parameters"] if p["name"] == "X-Wedge-Request-ID")
+            self.assertEqual(param["in"], "header")
+            self.assertFalse(param["required"])
+            self.assertEqual(param["schema"]["maxLength"], 128)
+            for status, response in operation["responses"].items():
+                headers = response["headers"]
+                if status in ("403", "503"):
+                    self.assertNotIn("X-Wedge-Request-ID", headers)
+                else:
+                    self.assertIn("X-Wedge-Request-ID", headers)
+                    self.assertFalse(headers["X-Wedge-Request-ID"].get("required", False))
+
     def test_explicit_simulation_matches_offline_ack_without_dispatch(self):
         cases = (MT5_PAYLOAD, {**MT5_PAYLOAD, "symbol": " EURUSD.m ", "action": "sell"},
                  SOLANA_PAYLOAD, {**SOLANA_PAYLOAD, "action": "sell"})
@@ -2398,9 +2470,12 @@ class ResponseOrderingTests(unittest.IsolatedAsyncioTestCase):
                 executor = "execute_mt5_order" if payload["engine"] == "mt5" else "execute_solana_swap"
                 with patch.object(webhook, "API_KEY", "unit-test-only"), patch.object(webhook, executor, **options) as execute, patch.object(webhook, "send_notification", side_effect=notify):
                     async with webhook.httpx.AsyncClient(transport=webhook.httpx.ASGITransport(app=capture_app), base_url="http://test") as client:
-                        response = await client.post("/webhook", json=payload, headers={"X-Wedge-Key": "unit-test-only"})
+                        response = await client.post("/webhook", json=payload, headers={
+                            "X-Wedge-Key": "unit-test-only", "X-Wedge-Request-ID": "relay-case-01",
+                        })
                 self.assertEqual(response.status_code, status_code, response.text)
                 self.assertEqual(response.headers.get("cache-control"), "no-store")
+                self.assertEqual(response.headers.get("X-Wedge-Request-ID"), "relay-case-01")
                 if status is not None:
                     # Check the documented contract offline, never after real submission.
                     acknowledgement = webhook.WebhookAcknowledgement.model_validate(response.json())

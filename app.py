@@ -3,6 +3,7 @@ import os
 import hmac
 import json
 import logging
+import re
 from contextvars import ContextVar
 from decimal import Context, Decimal, DecimalException, InvalidOperation
 import httpx
@@ -26,6 +27,8 @@ MAX_WEBHOOK_BODY_BYTES = 16 * 1024
 MAX_WEBHOOK_JSON_DEPTH = 64
 MAX_WEBHOOK_INTEGER_DIGITS = 640
 WEBHOOK_BODY_TIMEOUT_SECONDS = 10.0
+REQUEST_ID_HEADER = "X-Wedge-Request-ID"
+REQUEST_ID_PATTERN = r"[A-Za-z0-9._:-]{1,128}"
 
 
 class _WebhookBodyTooLarge(Exception):
@@ -86,12 +89,16 @@ class WebhookBodyLimitMiddleware:
         is_probe = scope["method"] in ("GET", "HEAD") and path in (
             "/health", "/health/", "/ready", "/ready/", "/capabilities", "/capabilities/"
         )
+        request_id = None
         if is_webhook or is_probe:
             original_send = send
 
             async def send_no_store(message):
                 if message["type"] == "http.response.start":
-                    MutableHeaders(scope=message)["Cache-Control"] = "no-store"
+                    response_headers = MutableHeaders(scope=message)
+                    response_headers["Cache-Control"] = "no-store"
+                    if request_id is not None:
+                        response_headers[REQUEST_ID_HEADER] = request_id
                 await original_send(message)
 
             send = send_no_store
@@ -108,6 +115,14 @@ class WebhookBodyLimitMiddleware:
         except HTTPException as exc:
             await JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})(scope, receive, send)
             return
+
+        # Correlate handled responses only after authenticating the relay.
+        request_ids = headers.getlist(REQUEST_ID_HEADER)
+        if request_ids:
+            if len(request_ids) != 1 or re.fullmatch(REQUEST_ID_PATTERN, request_ids[0]) is None:
+                await JSONResponse(status_code=400, content={"detail": "Invalid webhook request ID."})(scope, receive, send)
+                return
+            request_id = request_ids[0]
 
         # The webhook accepts only uncompressed JSON. Do not read bodies whose
         # declared encoding is unsupported or ambiguous.
@@ -539,7 +554,7 @@ def _document_operational_responses(responses: dict[int, dict]) -> dict[int, dic
 
 def _webhook_ingress_responses() -> dict[int, dict]:
     return {
-        400: {"model": WebhookError, "description": "Invalid body framing, unreadable body, excessive JSON nesting or integer digits, or unsupported JSON encoding."},
+        400: {"model": WebhookError, "description": "Invalid request ID, body framing, unreadable body, excessive JSON nesting or integer digits, or unsupported JSON encoding."},
         403: {"model": WebhookError, "description": "Missing, invalid or ambiguous webhook key."},
         408: {"model": WebhookError, "description": "Webhook body read timed out."},
         413: {"model": WebhookError, "description": "Webhook body exceeds the upload limit."},
@@ -556,6 +571,25 @@ def _webhook_ingress_responses() -> dict[int, dict]:
     }
 
 
+_REQUEST_ID_SCHEMA = {"type": "string", "minLength": 1, "maxLength": 128, "pattern": f"^{REQUEST_ID_PATTERN}$"}
+_REQUEST_ID_OPENAPI = {"parameters": [{
+    "name": REQUEST_ID_HEADER, "in": "header", "required": False,
+    "description": "Optional single relay correlation ID. Use non-secret ASCII letters, digits, dot, underscore, colon or hyphen. Not an idempotency key.",
+    "schema": _REQUEST_ID_SCHEMA,
+}]}
+
+
+def _document_webhook_responses(responses: dict[int, dict]) -> dict[int, dict]:
+    documented = _document_operational_responses(responses)
+    for status, response in documented.items():
+        if status not in (403, 503):
+            response["headers"][REQUEST_ID_HEADER] = {
+                "description": "Echoed only for authenticated requests carrying a valid relay correlation ID. Not proof of execution or deduplication.",
+                "schema": _REQUEST_ID_SCHEMA,
+            }
+    return documented
+
+
 # Accept both URL spellings directly; webhook senders may not follow redirects.
 @app.post("/webhook/", dependencies=[Depends(get_api_key)], include_in_schema=False)
 @app.post(
@@ -568,7 +602,8 @@ def _webhook_ingress_responses() -> dict[int, dict]:
         "The bridge provides no durable deduplication: reconcile partial or unknown outcomes "
         "and lost acknowledgements with the terminal or broker before retrying."
     ),
-    responses=_document_operational_responses({
+    openapi_extra=_REQUEST_ID_OPENAPI,
+    responses=_document_webhook_responses({
         # Document the envelope without adding response validation after submission.
         200: {"model": WebhookAcknowledgement, "description": (
             "Acknowledged: simulated, quote_only, success, partially_executed, or "
@@ -669,7 +704,8 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
         "Never dispatches an adapter, requests a quote, or sends a notification, regardless of execution mode. "
         "A valid result confirms payload validation only, not provider connectivity or execution readiness."
     ),
-    responses=_document_operational_responses({200: {}, **_webhook_ingress_responses()}),
+    openapi_extra=_REQUEST_ID_OPENAPI,
+    responses=_document_webhook_responses({200: {}, **_webhook_ingress_responses()}),
 )
 async def validate_alert(payload: AlertPayload):
     return WebhookValidationResult(status="valid", engine=payload.engine)
@@ -684,7 +720,8 @@ async def validate_alert(payload: AlertPayload):
         "Always offline, even if execution or quote flags are enabled. Never contacts adapters or "
         "notification providers. Does not verify prices, fills, liquidity or provider connectivity."
     ),
-    responses=_document_operational_responses({200: {}, **_webhook_ingress_responses()}),
+    openapi_extra=_REQUEST_ID_OPENAPI,
+    responses=_document_webhook_responses({200: {}, **_webhook_ingress_responses()}),
 )
 async def simulate_alert(payload: AlertPayload):
     if payload.engine == "mt5":

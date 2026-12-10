@@ -103,6 +103,24 @@ curl --fail --silent --show-error \
 
 The acknowledgement contains normalized MT5 symbol, action and lot size, or the Solana input/output mints and raw input amount. It is not a market or fill simulation: it supplies no price, quote, order ticket or transaction signature. Use this endpoint to test acknowledgement parsing, not to infer execution readiness. The canonical operation is documented in `/docs`.
 
+### Correlate relay requests with acknowledgements
+
+A trusted relay can attach an optional `X-Wedge-Request-ID` header to `/webhook/validate`, `/webhook/simulate`, or `/webhook`. The bridge echoes the same ID in the response header on handled successes and errors after authentication, including simulated acknowledgements, quote-only results and MT5 reconciliation responses. This lets a relay associate a response with its own alert record without changing the JSON payload or response envelope.
+
+For example, rehearse a relay acknowledgement without contacting any provider (Bash, with the key already configured):
+
+```bash
+curl --silent --show-error --include \
+  -H "X-Wedge-Key: $WEDGE_API_KEY" -H 'Content-Type: application/json' \
+  -H 'X-Wedge-Request-ID: relay-alert-001' \
+  --data '{"engine":"mt5","symbol":"EURUSD","action":"buy","volume":0.1}' \
+  http://127.0.0.1:8000/webhook/simulate
+```
+
+Use a unique, non-secret ID per alert, with 1 to 128 ASCII letters, digits, dots, underscores, colons or hyphens. An omitted header leaves the response unchanged; malformed or repeated IDs return HTTP 400 without echoing the ID or dispatching an adapter. Authentication failures never echo it. Both URL spellings support the header, and the canonical operations document it in OpenAPI.
+
+The ID is only an echoed correlation label. It is not stored, sent to providers, checked for uniqueness, or used to deduplicate requests. It does not prove that a trade was submitted or executed. For a lost or uncertain acknowledgement, reconcile with terminal or broker records before retrying; the ID cannot recover a missing result.
+
 ---
 
 ## 🎯 Connecting to TradingView
