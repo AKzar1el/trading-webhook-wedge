@@ -128,6 +128,8 @@ MT5 lot sizes must be positive finite numbers, and magic numbers must be integer
 
 JSON object member names must be unique, even when repeated names have identical values or use different escape sequences. Duplicate members anywhere in the body return HTTP 422 with a body-level `duplicate_json_key` error, without dispatching an adapter or exposing the submitted names or values.
 
+Unquoted `NaN`, `Infinity` and `-Infinity` are not valid JSON. They return HTTP 422 with a body-level `json_invalid` error wherever they appear, including in otherwise unknown fields, before adapter dispatch. Quoted strings remain subject to normal field validation.
+
 Solana amounts must also be exact integers in the original JSON, before floating-point conversion. Fractional values that would round to an integer are rejected with HTTP 422 and a `solana_raw_amount` error on `volume`. Integer-valued decimal and exponent notation remain supported within the safe range.
 
 Solana quote slippage is a numeric percentage from 0 to 100. The adapter converts it to whole basis points using decimal arithmetic, rounding down any sub-basis-point precision (for example, 1.139% becomes 113 basis points). The original JSON decimal is checked and preserved so values just outside the permitted range cannot round into it, and values just below a basis-point boundary cannot round up. Boolean values, numeric strings, and non-finite numbers are rejected at both input boundaries.

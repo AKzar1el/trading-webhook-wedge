@@ -319,6 +319,11 @@ def _unique_json_object(pairs):
     return result
 
 
+def _reject_json_constant(_value: str):
+    # Python's decoder accepts NaN and Infinity by default; JSON does not.
+    raise ValueError("Non-standard JSON constant.")
+
+
 async def validate_raw_json(request: Request) -> Decimal | None:
     # FastAPI's decoded body has already lost duplicate keys and decimal precision.
     # Inspect the cached raw bytes before allowing adapter dispatch.
@@ -326,7 +331,10 @@ async def validate_raw_json(request: Request) -> Decimal | None:
     if not body:
         return
     try:
-        raw = json.loads(body, object_pairs_hook=_unique_json_object, parse_float=Decimal)
+        raw = json.loads(
+            body, object_pairs_hook=_unique_json_object, parse_float=Decimal,
+            parse_constant=_reject_json_constant,
+        )
     except _DuplicateJSONMember:
         raise HTTPException(status_code=422, detail=[{
             "loc": ["body"],

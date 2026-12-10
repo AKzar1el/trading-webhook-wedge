@@ -985,15 +985,35 @@ class WebhookTests(unittest.TestCase):
             executor.assert_not_called()
 
     def test_non_finite_json_returns_422(self):
-        for value in ("NaN", "Infinity", "-Infinity"):
-            with self.subTest(value=value), patch.object(webhook, "execute_mt5_order") as executor:
-                response = self.client.post(
-                    "/webhook",
-                    content='{"engine":"mt5","symbol":"EURUSD","action":"buy","volume":' + value + "}",
-                    headers={**self.headers, "Content-Type": "application/json"},
-                )
-                self.assertEqual(response.status_code, 422, response.text)
-                executor.assert_not_called()
+        expected = {"detail": [{
+            "loc": ["body"], "msg": "Invalid JSON body", "type": "json_invalid",
+        }]}
+        headers = {**self.headers, "Content-Type": "application/json"}
+        with patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:
+            for value in ("NaN", "Infinity", "-Infinity"):
+                for payload in (MT5_PAYLOAD, SOLANA_PAYLOAD):
+                    bodies = (
+                        json.dumps({**payload, "volume": 1}).replace('"volume": 1', '"volume": ' + value),
+                        json.dumps(payload)[:-1] + ',"private-field":[' + value + ']}',
+                        value,
+                    )
+                    for body in bodies:
+                        with self.subTest(engine=payload["engine"], body=body):
+                            response = self.client.post("/webhook", content=body, headers=headers)
+                            self.assertEqual(response.status_code, 422, response.text)
+                            self.assertEqual(response.json(), expected)
+                            self.assertEqual(response.headers.get("cache-control"), "no-store")
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            self.notification.assert_not_awaited()
+
+    def test_quoted_non_finite_tokens_remain_valid_symbols(self):
+        for symbol in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(symbol=symbol):
+                response = self.client.post("/webhook", json={**MT5_PAYLOAD, "symbol": symbol}, headers=self.headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["details"]["symbol"], symbol)
 
     def test_webhook_integer_digit_limit_is_enforced_before_decoding(self):
         headers = {**self.headers, "Content-Type": "application/json"}
