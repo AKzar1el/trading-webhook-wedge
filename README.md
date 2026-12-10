@@ -113,6 +113,24 @@ python relay_rehearsal.py
 
 Use `--port 8001` if your local server listens on another port. The client sends two sample alerts (MT5 and Solana) to `/webhook/validate` and `/webhook/simulate` only. It checks the echoed correlation ID, simulated status, platform, and normalized intent, including the lossless MT5 magic number and Solana basis points. A successful run prints the verified sample acknowledgements as JSON and exits 0; a failed check exits 1 with a redacted diagnostic. It never follows redirects, uses environment proxies, sends the key to a remote host, or calls `/webhook`. Run it against your own local Wedge instance. It does not test broker or quote-provider connectivity, actual order submission, or production relay routing.
 
+To regression-test your own relay alert, save its original JSON body in `alert.json` and the independently expected normalized intent in `expected.json`. For example, `alert.json`:
+
+```json
+{"engine":"mt5","symbol":" EURUSD ","action":"sell","volume":1,"magic_number":9223372036854775807}
+```
+
+`expected.json` (include all fields shown, but omit the adapter's informational `comment`):
+
+```json
+{"platform":"MT5","details":{"mock":true,"symbol":"EURUSD","action":"sell","volume":1,"magic_number":"9223372036854775807"}}
+```
+
+```bash
+python relay_rehearsal.py --alert-file alert.json --expect-file expected.json
+```
+
+For Solana, the expected `platform` is `Solana` and `details` contains `mock`, `input_mint`, `output_mint`, `amount` (raw integer units), and `slippage_bps` (whole basis points). Both files must be nonempty and at most 16 KiB; the expectation is UTF-8 JSON with no duplicate keys. Supply both options together. The original alert bytes are sent unchanged to both safe endpoints, preserving exact decimals, large integer identifiers, and duplicate-key validation. A mismatch fails with exit 1 and identifies the mismatched intent fields without printing their values. Keep API keys and other secrets out of both files. This is a local, simulation-only regression check, not a quote, fill, or execution guarantee.
+
 ### Correlate relay requests with acknowledgements
 
 A trusted relay can attach an optional `X-Wedge-Request-ID` header to `/webhook/validate`, `/webhook/simulate`, or `/webhook`. The bridge echoes the same ID in the response header on handled successes and errors after authentication, including simulated acknowledgements, quote-only results and MT5 reconciliation responses. This lets a relay associate a response with its own alert record without changing the JSON payload or response envelope.

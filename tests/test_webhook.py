@@ -1,9 +1,12 @@
 import asyncio
+import io
 import json
 import logging
 import os
+import tempfile
 import unittest
 from decimal import Decimal, DefaultContext, InvalidOperation, ROUND_UP, localcontext
+from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, PropertyMock, patch
@@ -354,6 +357,87 @@ class WebhookTests(unittest.TestCase):
                     rehearse(client, "unit-test-only")
                 self.assertNotIn("sensitive body", str(error.exception))
                 self.assertEqual(requests, ["/webhook/validate"])
+
+    def test_relay_rehearsal_cli_checks_custom_raw_alert(self):
+        from relay_rehearsal import main
+
+        body = json.dumps(SOLANA_PAYLOAD)[:-1] + ',"slippage":0.289999999999999999999999999999}'
+        details = {
+            "mock": True, "input_mint": "So11111111111111111111111111111111111111112",
+            "output_mint": SOLANA_PAYLOAD["symbol"], "amount": 100000000, "slippage_bps": 28,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            alert = Path(directory) / "alert.json"
+            expected = Path(directory) / "expected.json"
+            alert.write_bytes(body.encode("utf-8"))
+            expected.write_text(json.dumps({"platform": "Solana", "details": details}), encoding="utf-8")
+            argv = ["--alert-file", str(alert), "--expect-file", str(expected)]
+            with patch.dict(os.environ, {
+                "WEDGE_API_KEY": self.headers["X-Wedge-Key"],
+                "WEDGE_ENABLE_LIVE_MT5": "1", "WEDGE_ENABLE_SOLANA_QUOTES": "1",
+            }), patch.object(webhook, "execute_mt5_order") as mt5, \
+                    patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana, \
+                    patch("relay_rehearsal.httpx.Client", return_value=self.client) as client, \
+                    patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                self.assertEqual(main(argv), 0)
+                output = json.loads(stdout.getvalue())
+                self.assertEqual(output["status"], "passed")
+                self.assertEqual(len(output["alerts"]), 1)
+                self.assertEqual(output["alerts"][0]["details"], details)
+                self.assertEqual(client.call_args.kwargs["base_url"], "http://127.0.0.1:8000")
+                self.assertFalse(client.call_args.kwargs["trust_env"])
+                mt5.assert_not_called()
+                solana.assert_not_awaited()
+            self.notification.assert_not_awaited()
+
+            details["slippage_bps"] = 29
+            expected.write_text(json.dumps({"platform": "Solana", "details": details}), encoding="utf-8")
+            with patch.dict(os.environ, {"WEDGE_API_KEY": self.headers["X-Wedge-Key"]}), \
+                    patch("relay_rehearsal.httpx.Client", return_value=self.client), \
+                    patch("sys.stdout", new_callable=io.StringIO) as stdout, \
+                    patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                self.assertEqual(main(argv), 1)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertIn("simulated intent mismatch: slippage_bps", stderr.getvalue())
+                self.assertNotIn(SOLANA_PAYLOAD["symbol"], stderr.getvalue())
+
+    def test_relay_rehearsal_custom_mt5_intent_and_duplicate_payload(self):
+        from relay_rehearsal import RehearsalError, load_custom_case, rehearse
+
+        with tempfile.TemporaryDirectory() as directory:
+            alert = Path(directory) / "alert.json"
+            expected = Path(directory) / "expected.json"
+            body = {**MT5_PAYLOAD, "action": "sell", "volume": 1, "magic_number": 2**63 - 1}
+            details = {"mock": True, "symbol": "EURUSD", "action": "sell", "volume": 1,
+                       "magic_number": str(2**63 - 1)}
+            alert.write_text(json.dumps(body), encoding="utf-8")
+            expected.write_text(json.dumps({"platform": "MT5", "details": details}), encoding="utf-8")
+            case = load_custom_case(alert, expected)
+            self.assertIs(type(case[2]["volume"]), float)
+            result = rehearse(self.client, self.headers["X-Wedge-Key"], (case,))
+            self.assertEqual(result[0]["details"], details)
+            alert.write_text(json.dumps(body)[:-1] + ',"action":"sell"}', encoding="utf-8")
+            with self.assertRaisesRegex(RehearsalError, "validate: unexpected HTTP 422"):
+                rehearse(self.client, self.headers["X-Wedge-Key"], (load_custom_case(alert, expected),))
+
+    def test_relay_rehearsal_cli_rejects_bad_fixture_before_http(self):
+        from relay_rehearsal import main
+
+        with tempfile.TemporaryDirectory() as directory:
+            alert = Path(directory) / "alert.json"
+            expected = Path(directory) / "expected.json"
+            alert.write_text(json.dumps(MT5_PAYLOAD), encoding="utf-8")
+            for content in (
+                '{"platform":"MT5","details":{"secret":"sensitive"}}',
+                '{"platform":"MT5","platform":"MT5","details":{}}',
+                ' ' * (16 * 1024 + 1),
+            ):
+                expected.write_text(content, encoding="utf-8")
+                with patch("relay_rehearsal.httpx.Client") as client, \
+                        patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                    self.assertEqual(main(["--alert-file", str(alert), "--expect-file", str(expected)]), 1)
+                    self.assertNotIn("sensitive", stderr.getvalue())
+                    client.assert_not_called()
 
     def test_simulation_exposes_exact_adapter_intent(self):
         headers = {**self.headers, "Content-Type": "application/json"}
