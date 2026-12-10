@@ -127,7 +127,11 @@ def _declared_quote_length(headers: httpx.Headers) -> int | None:
     if transfer_encodings:
         if lengths:
             raise RuntimeError("Solana quote has conflicting response framing.")
-        if len(transfer_encodings) != 1 or transfer_encodings[0].strip(" \t").lower() != "chunked":
+        # Reject Unicode lookalikes before case normalization.
+        if (
+            len(transfer_encodings) != 1 or not transfer_encodings[0].isascii()
+            or transfer_encodings[0].strip(" \t").lower() != "chunked"
+        ):
             raise RuntimeError("Solana quote has unsupported transfer encoding.")
     if not lengths:
         return None

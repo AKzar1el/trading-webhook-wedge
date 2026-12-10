@@ -44,7 +44,8 @@ def _declared_webhook_length(headers: Headers) -> int | None:
     # ASGI removes chunk framing, but unsupported or ambiguous transfer codings
     # must not reach the JSON parser even when Content-Length is absent.
     if transfers and (
-        lengths or len(transfers) != 1 or transfers[0].strip(" \t").lower() != "chunked"
+        lengths or len(transfers) != 1 or not transfers[0].isascii()
+        or transfers[0].strip(" \t").lower() != "chunked"
     ):
         raise _InvalidWebhookFraming()
     if not lengths:

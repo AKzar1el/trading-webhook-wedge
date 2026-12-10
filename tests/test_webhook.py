@@ -667,6 +667,7 @@ class WebhookTests(unittest.TestCase):
             [(b"transfer-encoding", b"gzip, chunked")],
             [(b"transfer-encoding", b"chunked, chunked")],
             [(b"transfer-encoding", b"chunked; foo=bar")],
+            [(b"transfer-encoding", b"chun\xe2\x84\xaaed")],
             [(b"transfer-encoding", b"chunked"), (b"transfer-encoding", b"chunked")],
             [(b"content-length", b"1"), (b"transfer-encoding", b"")],
             [(b"content-range", b"bytes 0-63/1000")],
@@ -1575,7 +1576,8 @@ class WebhookTests(unittest.TestCase):
 
     def test_unsupported_quote_transfer_encoding_is_rejected_before_body_read(self):
         for values in ([""], ["identity"], ["gzip"], ["gzip, chunked"],
-                       ["chunked, chunked"], ["chunked; foo=bar"], ["chunked", "chunked"]):
+                       ["chunked, chunked"], ["chunked; foo=bar"], ["chunked", "chunked"],
+                       [b"chun\xe2\x84\xaaed"]):
             with self.subTest(values=values):
                 streams = []
 
@@ -1583,8 +1585,9 @@ class WebhookTests(unittest.TestCase):
                     body = json.dumps(quote_for_request(request)).encode()
                     stream = QuoteBodyStream([body])
                     streams.append(stream)
-                    return httpx.Response(200, headers=[("Transfer-Encoding", value) for value in values],
-                                          stream=stream)
+                    headers = [(b"transfer-encoding", value.encode("ascii") if isinstance(value, str) else value)
+                               for value in values]
+                    return httpx.Response(200, headers=headers, stream=stream)
 
                 with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
                     result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
