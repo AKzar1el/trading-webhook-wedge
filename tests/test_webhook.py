@@ -496,6 +496,7 @@ class WebhookTests(unittest.TestCase):
     def test_unsupported_webhook_media_types_are_rejected_without_receiving_bytes(self):
         media_types = (
             [b"text/plain"], [b"application/xml"], [b""],
+            [b"application/\xe2\x84\xaa+json"],
             [b"application/json", b"application/json"],
             [b"application/json", b"text/plain"],
             [b"application/json, text/plain"],
@@ -1689,10 +1690,12 @@ class WebhookTests(unittest.TestCase):
     def test_invalid_quote_media_type_is_rejected_without_reading_body(self):
         for values in (["text/html"], ["text/json"], [""], [" \t"],
                        ["application/json, application/json"],
-                       ["application/json", "application/json"], ["application/+json"]):
+                       ["application/json", "application/json"], ["application/+json"],
+                       [b"application/\xe2\x84\xaa+json"]):
             with self.subTest(values=values):
                 stream = QuoteBodyStream([b"unread"])
-                headers = [("Content-Type", value) for value in values]
+                headers = [(b"content-type", value.encode("ascii") if isinstance(value, str) else value)
+                           for value in values]
                 handler = Mock(return_value=httpx.Response(200, headers=headers, stream=stream))
                 with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
                     result = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)

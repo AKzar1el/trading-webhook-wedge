@@ -3,7 +3,6 @@ import os
 import hmac
 import json
 import logging
-import re
 from contextvars import ContextVar
 from decimal import Context, Decimal, DecimalException, InvalidOperation
 import httpx
@@ -18,7 +17,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 # Import executors
-from json_limits import exceeds_json_depth, exceeds_json_integer_digits
+from json_limits import exceeds_json_depth, exceeds_json_integer_digits, is_supported_json_media_type
 from mt5_executor import MAX_MT5_MAGIC_NUMBER, MT5ExecutionUnknown, execute_mt5_order, has_invalid_symbol_characters, is_valid_mt5_symbol
 from solana_executor import MAX_SAFE_RAW_AMOUNT, WSOL_MINT, execute_solana_swap, is_valid_mint_address, is_valid_raw_amount
 
@@ -61,18 +60,6 @@ def _declared_webhook_length(headers: Headers) -> int | None:
     if len(digits) > len(maximum) or (len(digits) == len(maximum) and digits > maximum):
         raise _WebhookBodyTooLarge()
     return int(digits)
-
-
-def _unsupported_webhook_media_type(headers: Headers) -> bool:
-    values = headers.getlist("content-type")
-    if not values:
-        # Preserve the framework's existing handling of an absent header.
-        return False
-    if len(values) != 1 or "," in values[0]:
-        return True
-    media_type = values[0].partition(";")[0].strip(" \t").lower()
-    # Match the JSON media types understood by the downstream framework.
-    return re.fullmatch(r"application/(?:json|[!#$%&'*+.^_`|~0-9a-z-]+\+json)", media_type) is None
 
 
 class WebhookBodyLimitMiddleware:
@@ -144,7 +131,7 @@ class WebhookBodyLimitMiddleware:
             await response(scope, receive, send)
             return
 
-        if _unsupported_webhook_media_type(headers):
+        if not is_supported_json_media_type(headers.getlist("content-type")):
             response = JSONResponse(status_code=415, content={"detail": "Unsupported webhook media type."})
             await response(scope, receive, send)
             return

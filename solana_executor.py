@@ -2,10 +2,9 @@ import asyncio
 import os
 import json
 import math
-import re
 from decimal import Context, Decimal, DivisionByZero, InvalidOperation, Overflow, ROUND_DOWN
 import httpx
-from json_limits import exceeds_json_depth
+from json_limits import exceeds_json_depth, is_supported_json_media_type
 
 BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 WSOL_MINT = "So11111111111111111111111111111111111111112"
@@ -163,12 +162,7 @@ async def _fetch_quote(url, params):
                 raise RuntimeError("Solana quote has unsupported content encoding.")
             # Preserve missing-header compatibility, but reject ambiguous or
             # explicitly non-JSON responses without consuming their bodies.
-            media_types = response.headers.get_list("content-type")
-            if media_types and (
-                len(media_types) != 1 or "," in media_types[0]
-                or re.fullmatch(r"application/(?:json|[!#$%&'*+.^_`|~0-9a-z-]+\+json)",
-                                media_types[0].partition(";")[0].strip(" \t").lower()) is None
-            ):
+            if not is_supported_json_media_type(response.headers.get_list("content-type")):
                 raise RuntimeError("Solana quote has unsupported media type.")
             declared_length = _declared_quote_length(response.headers)
             if declared_length == 0:

@@ -2,6 +2,18 @@ import re
 
 
 _JSON_NUMBER = re.compile(r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+_JSON_MEDIA_TYPE = re.compile(r"application/(?:json|[!#$%&'*+.^_`|~0-9a-z-]+\+json)")
+
+
+def is_supported_json_media_type(values: list[str]) -> bool:
+    """Accept absent or unambiguous ASCII JSON media types at either HTTP boundary."""
+    if not values:
+        return True
+    if len(values) != 1 or "," in values[0]:
+        return False
+    media_type = values[0].partition(";")[0].strip(" \t")
+    # Unicode lowercasing can turn a non-ASCII token into an ASCII lookalike.
+    return media_type.isascii() and _JSON_MEDIA_TYPE.fullmatch(media_type.lower()) is not None
 
 
 def exceeds_json_depth(text: str, maximum: int) -> bool:

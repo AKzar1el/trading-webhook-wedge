@@ -112,7 +112,7 @@ Send the complete webhook representation in one request. Any `Content-Range` hea
 
 Send uncompressed JSON without a `Content-Encoding` header (a single case-insensitive `identity` value is also accepted). Unsupported, empty, repeated or combined content encodings return HTTP 415 with `Accept-Encoding: identity` after authentication and before any body bytes are read. The webhook does not decompress requests.
 
-Set `Content-Type: application/json` (JSON-suffixed application media types and ordinary parameters such as `charset=utf-8` are also accepted). Explicitly non-JSON, empty, repeated or comma-containing Content-Type headers return HTTP 415 after authentication and before the body is read. An absent header retains the framework's default handling; always set the header for compatibility.
+Set `Content-Type: application/json` (JSON-suffixed application media types and ordinary parameters such as `charset=utf-8` are also accepted). Explicitly non-JSON, empty, repeated or comma-containing Content-Type headers return HTTP 415 after authentication and before the body is read. Media type tokens must be ASCII; Unicode lookalikes are not accepted. An absent header retains the framework's default handling; always set the header for compatibility.
 
 Encode webhook JSON as UTF-8 without a byte-order mark (BOM). UTF-16/32, invalid UTF-8, BOM-prefixed bodies and raw NUL bytes return HTTP 400 before adapter dispatch. Valid UTF-8 characters may span streamed chunks; ordinary JSON escapes remain supported.
 
@@ -150,7 +150,7 @@ Quote responses are streamed and limited to 256 KiB (262,144 bytes) before JSON 
 
 If a streamed quote chunk exceeds the remaining declared length, the adapter closes the response immediately without consuming subsequent chunks, even when the total received bytes are still below the 256 KiB limit.
 
-The quote client also requests JSON (`Accept: application/json`). An explicitly non-JSON, empty, repeated or comma-containing Content-Type is rejected before the response body is read, with the same redacted HTTP 500 failure. A single `application/json` or JSON-suffixed application media type (including ordinary parameters) is accepted; a missing Content-Type remains compatible, but the body must still pass all JSON and quote validation checks.
+The quote client also requests JSON (`Accept: application/json`). An explicitly non-JSON, empty, repeated or comma-containing Content-Type is rejected before the response body is read, with the same redacted HTTP 500 failure. A single `application/json` or JSON-suffixed application media type (including ordinary parameters) is accepted, with the same ASCII token requirement as webhook ingress; a missing Content-Type remains compatible, but the body must still pass all JSON and quote validation checks.
 
 Quote bodies must contain UTF-8 JSON without a byte-order mark. UTF-16, UTF-32, invalid UTF-8 and BOM-prefixed bodies are rejected with the same redacted HTTP 500 failure, even when the upstream declares a JSON media type. Valid UTF-8 characters may span streamed chunks.
 
