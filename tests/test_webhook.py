@@ -312,6 +312,49 @@ class WebhookTests(unittest.TestCase):
             solana.assert_not_awaited()
         self.notification.assert_not_awaited()
 
+    def test_relay_rehearsal_checks_both_adapters_without_dispatch(self):
+        from relay_rehearsal import rehearse
+
+        with patch.dict(os.environ, {
+            "WEDGE_ENABLE_LIVE_MT5": "1", "WEDGE_ENABLE_SOLANA_QUOTES": "1",
+        }), patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:
+            results = rehearse(self.client, self.headers["X-Wedge-Key"])
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+        self.notification.assert_not_awaited()
+        self.assertEqual([item["platform"] for item in results], ["MT5", "Solana"])
+        self.assertEqual(results[0]["details"]["magic_number"], str(2**63 - 1))
+        self.assertEqual(results[1]["details"]["slippage_bps"], 113)
+        self.assertNotEqual(results[0]["request_id"], results[1]["request_id"])
+
+    def test_relay_rehearsal_stops_on_bad_response_without_leaking_body(self):
+        from relay_rehearsal import RehearsalError, rehearse
+
+        for status, body, echo in (
+            (307, {"detail": "sensitive body"}, True),
+            (403, {"detail": "sensitive body"}, False),
+            (200, {"status": "valid", "engine": "mt5"}, False),
+            (200, {"detail": "sensitive body"}, True),
+        ):
+            requests = []
+
+            def handler(request):
+                requests.append(request.url.path)
+                headers = {"Location": "/webhook"}
+                if echo:
+                    headers["X-Wedge-Request-ID"] = request.headers["X-Wedge-Request-ID"]
+                return httpx.Response(status, json=body, headers=headers)
+
+            with self.subTest(status=status, echo=echo, body=body), httpx.Client(
+                base_url="http://127.0.0.1:8000", transport=httpx.MockTransport(handler),
+                follow_redirects=True,
+            ) as client:
+                with self.assertRaises(RehearsalError) as error:
+                    rehearse(client, "unit-test-only")
+                self.assertNotIn("sensitive body", str(error.exception))
+                self.assertEqual(requests, ["/webhook/validate"])
+
     def test_simulation_exposes_exact_adapter_intent(self):
         headers = {**self.headers, "Content-Type": "application/json"}
         mt5_body = json.dumps({**MT5_PAYLOAD, "magic_number": 2**63 - 1})
