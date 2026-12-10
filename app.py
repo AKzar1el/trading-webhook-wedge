@@ -368,6 +368,14 @@ async def _post_notification(url: str, payload: dict):
         _notification_http_active.reset(token)
 
 
+def _warn_safely(message: str, *args):
+    # Diagnostics must not interrupt acknowledgements or notification fallback.
+    try:
+        logger.warning(message, *args)
+    except Exception:
+        pass
+
+
 async def send_notification(title: str, message: str, success: bool = True):
     # 1. Discord Alerts
     if DISCORD_WEBHOOK_URL:
@@ -387,7 +395,7 @@ async def send_notification(title: str, message: str, success: bool = True):
                 timeout=NOTIFICATION_TIMEOUT_SECONDS,
             )
         except Exception as e:
-            logger.warning("Discord notification failed (%s)", type(e).__name__)
+            _warn_safely("Discord notification failed (%s)", type(e).__name__)
 
     # 2. Telegram Alerts
     if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
@@ -400,7 +408,7 @@ async def send_notification(title: str, message: str, success: bool = True):
                 timeout=NOTIFICATION_TIMEOUT_SECONDS,
             )
         except Exception as e:
-            logger.warning("Telegram notification failed (%s)", type(e).__name__)
+            _warn_safely("Telegram notification failed (%s)", type(e).__name__)
 
 
 async def notify_safely(title: str, message: str, success: bool = True):
@@ -408,7 +416,7 @@ async def notify_safely(title: str, message: str, success: bool = True):
     try:
         await send_notification(title, message, success=success)
     except Exception as e:
-        logger.warning("Notification dispatch failed (%s)", type(e).__name__)
+        _warn_safely("Notification dispatch failed (%s)", type(e).__name__)
 
 
 class AlertPayload(BaseModel):
@@ -576,11 +584,7 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
             background_tasks.add_task(notify_safely, title, msg, success=status != "partially_executed")
             return {"status": status, "platform": "MT5", "details": result}
         except MT5ExecutionUnknown:
-            try:
-                logger.warning("MT5 order outcome unknown after submission; reconciliation required.")
-            except Exception:
-                # The reconciliation acknowledgement must survive a failed log handler.
-                pass
+            _warn_safely("MT5 order outcome unknown after submission; reconciliation required.")
             msg = "MetaTrader 5 order outcome is unknown. Check the terminal or broker before submitting another order."
             alert = (
                 f"Platform: MetaTrader 5\nSymbol: {payload.symbol}\nAction: {payload.action.upper()}"
@@ -590,7 +594,7 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
             # Acknowledging an ambiguous submission prevents HTTP-error-driven retries.
             return {"status": "execution_unknown", "platform": "MT5", "details": {"message": msg}}
         except Exception as e:
-            logger.warning("MT5 execution failed (%s)", type(e).__name__)
+            _warn_safely("MT5 execution failed (%s)", type(e).__name__)
             msg = "MetaTrader 5 execution failed; inspect local diagnostics."
             background_tasks.add_task(notify_safely, "Trade Execution Failed", msg, success=False)
             return JSONResponse(status_code=500, content={"detail": "MT5 execution failed."}, background=background_tasks)
@@ -612,7 +616,7 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
             background_tasks.add_task(notify_safely, title, msg, success=True)
             return {"status": status, "platform": "Solana", "details": result}
         except Exception as e:
-            logger.warning("Solana request failed (%s)", type(e).__name__)
+            _warn_safely("Solana request failed (%s)", type(e).__name__)
             msg = "Solana request failed; inspect local diagnostics."
             background_tasks.add_task(notify_safely, "Solana Request Failed", msg, success=False)
             return JSONResponse(status_code=500, content={"detail": "Solana request failed."}, background=background_tasks)

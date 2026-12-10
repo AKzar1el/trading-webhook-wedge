@@ -1780,6 +1780,37 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(response.json(), {"detail": "MT5 execution failed."})
         self.notification.assert_awaited_once()
 
+    def test_notification_logging_failure_preserves_successful_webhook_outcome(self):
+        self.notification.side_effect = RuntimeError("notification secret")
+        with patch.object(webhook.logger, "warning", side_effect=OSError("logging unavailable")) as warning:
+            for payload in (MT5_PAYLOAD, SOLANA_PAYLOAD):
+                with self.subTest(engine=payload["engine"]):
+                    response = self.client.post("/webhook", json=payload, headers=self.headers)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json()["status"], "simulated")
+                    self.assertEqual(response.headers.get("cache-control"), "no-store")
+        self.assertEqual(self.notification.await_count, 2)
+        self.assertEqual(warning.call_count, 2)
+
+    def test_executor_logging_failure_preserves_redacted_error(self):
+        cases = (
+            (MT5_PAYLOAD, "execute_mt5_order", "MT5 execution failed."),
+            (SOLANA_PAYLOAD, "execute_solana_swap", "Solana request failed."),
+        )
+        self.notification.side_effect = RuntimeError("notification secret")
+        for payload, executor, detail in cases:
+            with self.subTest(engine=payload["engine"]):
+                self.notification.reset_mock()
+                with patch.object(webhook, executor, side_effect=RuntimeError("adapter secret")) as adapter, \
+                        patch.object(webhook.logger, "warning", side_effect=OSError("logging unavailable")) as warning:
+                    response = self.client.post("/webhook", json=payload, headers=self.headers)
+                self.assertEqual(response.status_code, 500)
+                self.assertEqual(response.json(), {"detail": detail})
+                self.assertEqual(response.headers.get("cache-control"), "no-store")
+                adapter.assert_called_once()
+                self.notification.assert_awaited_once()
+                self.assertEqual(warning.call_count, 2)
+
     def test_terminal_cleanup_failure_preserves_confirmed_order(self):
         terminal = Mock()
         terminal.initialize.return_value = True
@@ -2215,6 +2246,22 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
                 await webhook.send_notification("Trade Simulated", "Test")
         self.assertEqual(handler.call_count, 2)
         self.assertNotIn("secret URL", "\n".join(logs.output))
+
+    async def test_notification_logging_failure_does_not_interrupt_delivery(self):
+        for telegram_fails in (False, True):
+            with self.subTest(telegram_fails=telegram_fails):
+                handler = Mock(side_effect=[
+                    RuntimeError("discord secret"),
+                    RuntimeError("telegram secret") if telegram_fails else httpx.Response(200),
+                ])
+                with patch.multiple(webhook, DISCORD_WEBHOOK_URL="https://discord.example/webhook",
+                                    TELEGRAM_BOT_TOKEN="test", TELEGRAM_CHAT_ID="123"), \
+                        self.mock_client(handler), \
+                        patch.object(webhook.logger, "warning", side_effect=OSError("logging unavailable")) as warning:
+                    await webhook.send_notification("Trade Simulated", "Test")
+                self.assertEqual([call.args[0].url.host for call in handler.call_args_list],
+                                 ["discord.example", "api.telegram.org"])
+                self.assertEqual(warning.call_count, 2 if telegram_fails else 1)
 
 
 class MT5ExecutorTests(unittest.TestCase):
