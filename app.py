@@ -603,8 +603,14 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
             )
             status = "simulated" if result.get("mock") else "quote_only"
             title = "Trade Simulated" if status == "simulated" else "Quote Retrieved (No Trade Executed)"
+            # The adapter returns JSON-native data. Avoid FastAPI's ORM-oriented
+            # encoder, which silently drops provider keys beginning with "_sa".
+            response = JSONResponse(
+                content={"status": status, "platform": "Solana", "details": result},
+                background=background_tasks,
+            )
             background_tasks.add_task(notify_safely, title, msg, success=True)
-            return {"status": status, "platform": "Solana", "details": result}
+            return response
         except Exception as e:
             _warn_safely("Solana request failed (%s)", type(e).__name__)
             msg = "Solana request failed; inspect local diagnostics."

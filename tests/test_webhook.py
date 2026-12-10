@@ -1373,6 +1373,27 @@ class WebhookTests(unittest.TestCase):
             self.assertIn("No transaction signed or submitted.", self.notification.await_args.args[1])
             self.assertNotIn("Tx Signature:", self.notification.await_args.args[1])
 
+    def test_validated_quote_preserves_all_json_members(self):
+        quotes = []
+
+        def handler(request):
+            quote = {
+                **quote_for_request(request),
+                "_sample": "provider metadata",
+                "metadata": [{"_safe": True, "other": None}],
+            }
+            quotes.append(quote)
+            return httpx.Response(200, json=quote)
+
+        with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
+            response = self.client.post("/webhook", json=SOLANA_PAYLOAD, headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["status"], "quote_only")
+        self.assertEqual(response.json()["details"]["quote"], quotes[0])
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.notification.assert_awaited_once()
+        self.assertEqual(self.notification.await_args.args[0], "Quote Retrieved (No Trade Executed)")
+
     def test_invalid_upstream_quote_is_not_reported_as_success(self):
         handler = Mock(side_effect=lambda request: httpx.Response(200, json={"error": "synthetic-private-diagnostic"}))
         with patch.dict(os.environ, {"WEDGE_ENABLE_SOLANA_QUOTES": "1"}), mock_quote_client(handler):
