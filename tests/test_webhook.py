@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import unittest
 from decimal import Decimal, DefaultContext, ROUND_UP, localcontext
@@ -2161,6 +2162,44 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("https://quotes.example/concurrent", logs.output[0])
         self.assertIn("https://quotes.example/after", logs.output[1])
         self.assertIn("Telegram notification failed (HTTPStatusError)", "\n".join(warnings.output))
+
+    async def test_notification_transport_debug_logs_are_request_scoped(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+        transport_loggers = [logging.getLogger(name) for name in (
+            "httpcore.connection", "httpcore.http11", "httpcore.http2",
+            "httpcore.proxy", "httpcore.socks",
+        )]
+
+        async def handler(request):
+            if request.url.host == "discord.example":
+                # HTTPcore DEBUG traces can contain raw response headers or exceptions.
+                for logger in transport_loggers:
+                    logger.debug("trace containing dummy-provider-token")
+                started.set()
+                await release.wait()
+                return httpx.Response(204)
+            return httpx.Response(200)
+
+        with self.mock_client(handler), self.assertLogs("httpcore", level="DEBUG") as logs:
+            notification = asyncio.create_task(webhook._post_notification(
+                "https://discord.example/dummy-provider-token", {"test": True}
+            ))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=2)
+                for logger in transport_loggers:
+                    logger.debug("concurrent quote trace")
+            finally:
+                release.set()
+                await asyncio.wait_for(notification, timeout=2)
+            for logger in transport_loggers:
+                logger.debug("subsequent quote trace")
+
+        self.assertEqual(len(logs.output), 2 * len(transport_loggers))
+        self.assertNotIn("dummy-provider-token", "\n".join(logs.output))
+        for logger in transport_loggers:
+            self.assertIn(f"DEBUG:{logger.name}:concurrent quote trace", logs.output)
+            self.assertIn(f"DEBUG:{logger.name}:subsequent quote trace", logs.output)
 
     async def test_notification_responses_are_closed_without_reading_bodies(self):
         for status in (200, 204, 302, 429, 500):

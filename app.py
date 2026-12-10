@@ -266,12 +266,19 @@ _notification_http_active = ContextVar("notification_http_active", default=False
 
 class _NotificationHTTPLogFilter(logging.Filter):
     def filter(self, record):
-        # HTTPX logs full request URLs, which contain provider credentials.
+        # HTTPX logs full URLs; HTTPcore traces can expose headers or exceptions.
         # Suppress only notification requests, not concurrent quote traffic.
         return not _notification_http_active.get()
 
 
-logging.getLogger("httpx").addFilter(_NotificationHTTPLogFilter())
+# Logger filters are not inherited by descendants; attach to the transport's
+# emitting loggers as well as HTTPX itself.
+_notification_log_filter = _NotificationHTTPLogFilter()
+for _logger_name in (
+    "httpx", "httpcore", "httpcore.connection", "httpcore.http11",
+    "httpcore.http2", "httpcore.proxy", "httpcore.socks",
+):
+    logging.getLogger(_logger_name).addFilter(_notification_log_filter)
 
 def _require_configured_api_key() -> str:
     # A configured key must survive HTTP header transport without normalization.

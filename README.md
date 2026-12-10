@@ -138,7 +138,7 @@ Discord and Telegram notifications are best-effort and run after the HTTP respon
 
 Notification delivery checks the provider's HTTP status and closes the response without reading or decompressing its body. Redirects are rejected rather than followed, so notification requests are not forwarded to a redirected destination. The application does not accumulate response bodies in memory or wait for them before proceeding to the next provider. A successful HTTP status does not independently confirm that the provider displayed the message.
 
-HTTPX request logs are suppressed only within notification requests because Discord webhook URLs and Telegram bot URLs contain credentials. Other HTTPX traffic retains its normal logging, and notification failures retain provider-specific, redacted warnings. Avoid logging notification URLs in external proxies or custom instrumentation as well.
+HTTPX request logs and HTTPcore transport debug logs are suppressed only within notification requests because Discord webhook URLs and Telegram bot URLs contain credentials, and transport traces can include sensitive response headers or exceptions. Other HTTP traffic retains its normal logging, and notification failures retain provider-specific, redacted warnings. Avoid logging notification URLs in external proxies or custom instrumentation as well.
 
 Experimental Solana quotes have a five-second overall asynchronous request deadline in addition to HTTPX's per-operation timeouts. A stalled request is cancelled and reported as a redacted HTTP 500 failure; no automatic retry or transaction submission occurs.
 
