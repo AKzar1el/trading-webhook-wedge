@@ -576,7 +576,11 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
             background_tasks.add_task(notify_safely, title, msg, success=status != "partially_executed")
             return {"status": status, "platform": "MT5", "details": result}
         except MT5ExecutionUnknown:
-            logger.warning("MT5 order outcome unknown after submission; reconciliation required.")
+            try:
+                logger.warning("MT5 order outcome unknown after submission; reconciliation required.")
+            except Exception:
+                # The reconciliation acknowledgement must survive a failed log handler.
+                pass
             msg = "MetaTrader 5 order outcome is unknown. Check the terminal or broker before submitting another order."
             alert = (
                 f"Platform: MetaTrader 5\nSymbol: {payload.symbol}\nAction: {payload.action.upper()}"

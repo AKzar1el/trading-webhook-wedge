@@ -140,7 +140,11 @@ def _execute_live_order(symbol, action, volume, magic):
         try:
             mt5.shutdown()
         except Exception as exc:
-            logger.warning("MT5 terminal shutdown failed (%s)", type(exc).__name__)
+            try:
+                logger.warning("MT5 terminal shutdown failed (%s)", type(exc).__name__)
+            except Exception:
+                # A failing log handler must not replace the submission outcome.
+                pass
 
     retcode = _read_order_result_field(result, "retcode")
     if type(retcode) is not int:

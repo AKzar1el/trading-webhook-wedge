@@ -1801,6 +1801,40 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(self.notification.await_args.args[0], "Trade Executed Successfully")
         self.assertIn("Ticket: 123", self.notification.await_args.args[1])
 
+    def test_mt5_logging_failure_preserves_submission_acknowledgement(self):
+        cases = (
+            (SimpleNamespace(retcode=10009, order=123, volume=0.1, price=1.1, comment="done"), "success"),
+            (SimpleNamespace(retcode=10010, order=123, volume=0.04, price=1.1, comment="partial"), "partially_executed"),
+            (None, "execution_unknown"),
+        )
+        for result, expected in cases:
+            with self.subTest(expected=expected):
+                terminal = Mock()
+                terminal.initialize.return_value = True
+                terminal.symbol_info_tick.return_value = SimpleNamespace(ask=1.1, bid=1.0)
+                terminal.order_send.return_value = result
+                terminal.shutdown.side_effect = RuntimeError("private terminal diagnostic")
+                self.notification.reset_mock()
+                with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), \
+                        patch.object(mt5_executor, "MT5_AVAILABLE", True), \
+                        patch.object(mt5_executor, "mt5", terminal, create=True), \
+                        patch.object(mt5_executor.logger, "warning", side_effect=OSError("logging unavailable")) as cleanup_log, \
+                        patch.object(webhook.logger, "warning", side_effect=OSError("logging unavailable")) as outcome_log:
+                    response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["status"], expected)
+                self.assertEqual(response.headers.get("cache-control"), "no-store")
+                terminal.order_send.assert_called_once()
+                terminal.shutdown.assert_called_once()
+                cleanup_log.assert_called_once()
+                if result is None:
+                    outcome_log.assert_called_once()
+                    self.assertNotIn("ticket", response.json()["details"])
+                else:
+                    outcome_log.assert_not_called()
+                    self.assertEqual(response.json()["details"]["ticket"], 123)
+                self.notification.assert_awaited_once()
+
     def test_mt5_fill_classification_does_not_depend_on_sdk_constants(self):
         for retcode, volume, expected in (
             (10009, 0.1, "success"), (10010, 0.04, "partially_executed"),
