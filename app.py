@@ -19,8 +19,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 # Import executors
 from http_framing import HTTPBodyTooLarge, InvalidHTTPFraming, declared_body_length
 from json_limits import decode_json_wire_text, exceeds_json_depth, exceeds_json_integer_digits, is_supported_json_media_type
-from mt5_executor import MAX_MT5_MAGIC_NUMBER, MT5ExecutionUnknown, execute_mt5_order, has_invalid_symbol_characters, is_valid_mt5_symbol, mt5_execution_mode
-from solana_executor import MAX_SAFE_RAW_AMOUNT, WSOL_MINT, execute_solana_swap, is_valid_mint_address, is_valid_raw_amount, solana_execution_mode
+from mt5_executor import MAX_MT5_MAGIC_NUMBER, MT5ExecutionUnknown, execute_mt5_order, has_invalid_symbol_characters, is_valid_mt5_symbol, mt5_execution_mode, simulated_mt5_details
+from solana_executor import MAX_SAFE_RAW_AMOUNT, WSOL_MINT, execute_solana_swap, is_valid_mint_address, is_valid_raw_amount, solana_execution_mode, simulated_solana_details
 
 MAX_WEBHOOK_BODY_BYTES = 16 * 1024
 MAX_WEBHOOK_JSON_DEPTH = 64
@@ -80,7 +80,8 @@ class WebhookBodyLimitMiddleware:
         if root_path and path.startswith(root_path + "/"):
             path = path[len(root_path):]
         is_webhook = scope["method"] == "POST" and path in (
-            "/webhook", "/webhook/", "/webhook/validate", "/webhook/validate/"
+            "/webhook", "/webhook/", "/webhook/validate", "/webhook/validate/",
+            "/webhook/simulate", "/webhook/simulate/"
         )
         is_probe = scope["method"] in ("GET", "HEAD") and path in (
             "/health", "/health/", "/ready", "/ready/", "/capabilities", "/capabilities/"
@@ -498,6 +499,12 @@ class WebhookValidationResult(BaseModel):
     engine: Literal["mt5", "solana"]
 
 
+class WebhookSimulationResult(BaseModel):
+    status: Literal["simulated"]
+    platform: Literal["MT5", "Solana"]
+    details: dict[str, object] = Field(description="Offline acknowledgement details; no execution or quote.")
+
+
 class HealthResponse(BaseModel):
     status: Literal["online"]
 
@@ -666,6 +673,29 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
 )
 async def validate_alert(payload: AlertPayload):
     return WebhookValidationResult(status="valid", engine=payload.engine)
+
+
+@app.post("/webhook/simulate/", dependencies=[Depends(get_api_key), Depends(validate_raw_json)], include_in_schema=False)
+@app.post(
+    "/webhook/simulate", response_model=WebhookSimulationResult,
+    dependencies=[Depends(get_api_key), Depends(validate_raw_json)],
+    description=(
+        "Return the same acknowledgement as the simulated webhook, using the same ingress validation. "
+        "Always offline, even if execution or quote flags are enabled. Never contacts adapters or "
+        "notification providers. Does not verify prices, fills, liquidity or provider connectivity."
+    ),
+    responses=_document_operational_responses({200: {}, **_webhook_ingress_responses()}),
+)
+async def simulate_alert(payload: AlertPayload):
+    if payload.engine == "mt5":
+        return WebhookSimulationResult(
+            status="simulated", platform="MT5",
+            details=simulated_mt5_details(payload.symbol, payload.action, payload.volume),
+        )
+    return WebhookSimulationResult(
+        status="simulated", platform="Solana",
+        details=simulated_solana_details(payload.symbol, payload.action, int(payload.volume)),
+    )
 
 
 @app.api_route("/health/", methods=["GET", "HEAD"], include_in_schema=False)

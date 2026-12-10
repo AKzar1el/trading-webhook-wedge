@@ -88,6 +88,21 @@ curl --fail --silent --show-error \
 
 HTTP 200 returns `{"status":"valid","engine":"mt5"}` (or `"solana"` for a Solana payload). Invalid alerts return the same ingress error status and body as `/webhook`; both URL spellings work without redirects and responses use `Cache-Control: no-store`. The validation result confirms only that the payload passed ingress checks, not broker symbol availability, tradability, liquidity, connectivity, or a successful execution. Do not treat it as an order acknowledgement or a deduplication check. The canonical operation is available in `/docs`.
 
+### Rehearse a complete simulated acknowledgement
+
+For relay development and offline integration tests, send the same authenticated alert to `POST /webhook/simulate` (or its trailing-slash alias) instead of `/webhook`. This endpoint returns the same `status: simulated`, `platform` and `details` as the ordinary simulated webhook, even when either adapter's opt-in flag is enabled. It never connects to MT5, requests a Solana quote or sends a notification. It shares the same ingress validation, error responses and `Cache-Control: no-store` policy.
+
+For example, with the key already configured in your shell:
+
+```bash
+curl --fail --silent --show-error \
+  -H "X-Wedge-Key: $WEDGE_API_KEY" -H 'Content-Type: application/json' \
+  --data '{"engine":"mt5","symbol":"EURUSD","action":"buy","volume":0.1}' \
+  http://127.0.0.1:8000/webhook/simulate
+```
+
+The acknowledgement contains normalized MT5 symbol, action and lot size, or the Solana input/output mints and raw input amount. It is not a market or fill simulation: it supplies no price, quote, order ticket or transaction signature. Use this endpoint to test acknowledgement parsing, not to infer execution readiness. The canonical operation is documented in `/docs`.
+
 ---
 
 ## 🎯 Connecting to TradingView

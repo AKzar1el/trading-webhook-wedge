@@ -85,6 +85,17 @@ def mt5_execution_mode() -> Literal["simulated", "live_enabled", "live_unavailab
     return "live_enabled" if MT5_AVAILABLE else "live_unavailable"
 
 
+def simulated_mt5_details(symbol: str, action: str, volume: float) -> dict:
+    """Build the offline acknowledgement for a validated alert; never contact MT5."""
+    return {
+        "mock": True,
+        "symbol": symbol,
+        "action": action,
+        "volume": volume,
+        "comment": "Simulation only; no order sent."
+    }
+
+
 def execute_mt5_order(symbol: str, action: str, volume: float, magic: int = 123456):
     """
     Connects to the MT5 terminal and places a market order.
@@ -98,13 +109,7 @@ def execute_mt5_order(symbol: str, action: str, volume: float, magic: int = 1234
 
     mode = mt5_execution_mode()
     if mode == "simulated":
-        return {
-            "mock": True,
-            "symbol": symbol,
-            "action": action,
-            "volume": volume,
-            "comment": "Simulation only; no order sent."
-        }
+        return simulated_mt5_details(symbol, action, volume)
 
     if mode == "live_unavailable":
         raise RuntimeError("Live MT5 execution requested but MT5 is unavailable.")

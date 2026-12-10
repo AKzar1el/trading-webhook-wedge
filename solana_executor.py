@@ -183,6 +183,22 @@ def solana_execution_mode() -> Literal["simulated", "quote_only"]:
     return "quote_only" if os.getenv("WEDGE_ENABLE_SOLANA_QUOTES", "") == "1" else "simulated"
 
 
+def _swap_mints(token_address: str, action: str) -> tuple[str, str]:
+    return (WSOL_MINT, token_address) if action == "buy" else (token_address, WSOL_MINT)
+
+
+def simulated_solana_details(token_address: str, action: str, amount: int) -> dict:
+    """Build the offline acknowledgement for a validated alert; never request a quote."""
+    input_mint, output_mint = _swap_mints(token_address, action)
+    return {
+        "mock": True,
+        "input_mint": input_mint,
+        "output_mint": output_mint,
+        "amount": amount,
+        "comment": "Simulation only; no transaction sent."
+    }
+
+
 async def execute_solana_swap(token_address: str, action: str, amount: float, slippage: int | float | Decimal = 1.0):
     """
     Simulates a swap or retrieves a quote. Never signs or sends transactions.
@@ -199,18 +215,11 @@ async def execute_solana_swap(token_address: str, action: str, amount: float, sl
     if token_address == WSOL_MINT:
         raise ValueError("Solana swap requires a mint other than wrapped SOL.")
     
-    input_mint = WSOL_MINT if action.lower() == "buy" else token_address
-    output_mint = token_address if action.lower() == "buy" else WSOL_MINT
-    
     # Quotes are public data; a wallet private key is neither needed nor accepted.
     if solana_execution_mode() == "simulated":
-        return {
-            "mock": True,
-            "input_mint": input_mint,
-            "output_mint": output_mint,
-            "amount": amount,
-            "comment": "Simulation only; no transaction sent."
-        }
+        return simulated_solana_details(token_address, action, amount)
+
+    input_mint, output_mint = _swap_mints(token_address, action)
 
     # 1. Fetch quote from Jupiter API
     # Jupiter API expects amounts in raw decimals. We assume amount is pre-formatted, or we can fetch decimals.

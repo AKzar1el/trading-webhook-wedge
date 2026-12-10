@@ -214,6 +214,32 @@ class WebhookTests(unittest.TestCase):
             solana.assert_not_awaited()
         self.notification.assert_not_awaited()
 
+    def test_explicit_simulation_matches_offline_ack_without_dispatch(self):
+        cases = (MT5_PAYLOAD, {**MT5_PAYLOAD, "symbol": " EURUSD.m ", "action": "sell"},
+                 SOLANA_PAYLOAD, {**SOLANA_PAYLOAD, "action": "sell"})
+        expected = [self.client.post("/webhook", json=payload, headers=self.headers).json()
+                    for payload in cases]
+        self.notification.reset_mock()
+        with patch.dict(os.environ, {
+            "WEDGE_ENABLE_LIVE_MT5": "1", "WEDGE_ENABLE_SOLANA_QUOTES": "1",
+        }), patch.object(mt5_executor, "MT5_AVAILABLE", True), \
+                patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:
+            for root_path in ("", "/edge"):
+                with TestClient(webhook.app, root_path=root_path, follow_redirects=False) as client:
+                    for path in ("/webhook/simulate", "/webhook/simulate/"):
+                        for payload, ack in zip(cases, expected):
+                            with self.subTest(path=path, root_path=root_path, payload=payload):
+                                response = client.post(root_path + path, json=payload, headers=self.headers)
+                                self.assertEqual(response.status_code, 200, response.text)
+                                self.assertEqual(response.json(), ack)
+                                self.assertEqual(response.json()["status"], "simulated")
+                                self.assertEqual(response.headers["cache-control"], "no-store")
+                                self.assertNotIn("location", response.headers)
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+        self.notification.assert_not_awaited()
+
     def test_validate_webhook_matches_ingress_rejections(self):
         headers = {**self.headers, "Content-Type": "application/json"}
         valid = json.dumps(MT5_PAYLOAD).encode()
@@ -236,22 +262,25 @@ class WebhookTests(unittest.TestCase):
             for body, request_headers, status in cases:
                 with self.subTest(status=status, headers=request_headers, prefix=body[:20]):
                     execution = self.client.post("/webhook", content=body, headers=request_headers)
-                    validation = self.client.post("/webhook/validate", content=body, headers=request_headers)
                     self.assertEqual(execution.status_code, status)
-                    self.assertEqual(validation.status_code, status)
-                    self.assertEqual(validation.json(), execution.json())
-                    self.assertEqual(validation.headers["cache-control"], "no-store")
-                    self.assertEqual(validation.headers.get("accept-encoding"), execution.headers.get("accept-encoding"))
+                    for path in ("/webhook/validate", "/webhook/simulate"):
+                        validation = self.client.post(path, content=body, headers=request_headers)
+                        self.assertEqual(validation.status_code, status, path)
+                        self.assertEqual(validation.json(), execution.json())
+                        self.assertEqual(validation.headers["cache-control"], "no-store")
+                        self.assertEqual(validation.headers.get("accept-encoding"), execution.headers.get("accept-encoding"))
             with patch.object(webhook, "API_KEY", ""):
-                response = self.client.post("/webhook/validate", content=valid, headers=headers)
-                self.assertEqual(response.status_code, 503)
-                self.assertEqual(response.headers["cache-control"], "no-store")
+                for path in ("/webhook/validate", "/webhook/simulate"):
+                    response = self.client.post(path, content=valid, headers=headers)
+                    self.assertEqual(response.status_code, 503)
+                    self.assertEqual(response.headers["cache-control"], "no-store")
             mt5.assert_not_called()
             solana.assert_not_awaited()
         self.notification.assert_not_awaited()
 
     def test_validate_webhook_rejects_unauthenticated_and_oversized_uploads_before_reading(self):
-        for path, root_path in (("/webhook/validate", ""), ("/edge/webhook/validate/", "/edge")):
+        for path, root_path in (("/webhook/validate", ""), ("/edge/webhook/validate/", "/edge"),
+                                ("/webhook/simulate", ""), ("/edge/webhook/simulate/", "/edge")):
             for key, status in ((b"wrong", 403), (b"unit-test-only", 413)):
                 with self.subTest(path=path, status=status):
                     downstream = AsyncMock()
@@ -269,15 +298,16 @@ class WebhookTests(unittest.TestCase):
 
     def test_validate_webhook_openapi_reuses_payload_and_ingress_contract(self):
         paths = self.client.get("/openapi.json").json()["paths"]
-        self.assertNotIn("/webhook/validate/", paths)
-        operation = paths["/webhook/validate"]["post"]
         execution = paths["/webhook"]["post"]
-        self.assertEqual(operation["requestBody"], execution["requestBody"])
-        self.assertEqual(operation["security"], execution["security"])
-        self.assertEqual(set(operation["responses"]), set(execution["responses"]) - {"500"})
-        for status in operation["responses"].keys() - {"200"}:
-            self.assertEqual(operation["responses"][status], execution["responses"][status])
-        self.assertIn("Cache-Control", operation["responses"]["200"]["headers"])
+        for path in ("/webhook/validate", "/webhook/simulate"):
+            self.assertNotIn(path + "/", paths)
+            operation = paths[path]["post"]
+            self.assertEqual(operation["requestBody"], execution["requestBody"])
+            self.assertEqual(operation["security"], execution["security"])
+            self.assertEqual(set(operation["responses"]), set(execution["responses"]) - {"500"})
+            for status in operation["responses"].keys() - {"200"}:
+                self.assertEqual(operation["responses"][status], execution["responses"][status])
+            self.assertIn("Cache-Control", operation["responses"]["200"]["headers"])
 
     def test_probe_methods_and_slash_aliases_do_not_redirect_or_dispatch(self):
         with patch.object(webhook, "execute_mt5_order") as mt5, \
