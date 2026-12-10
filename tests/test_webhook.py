@@ -1801,6 +1801,31 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(self.notification.await_args.args[0], "Trade Executed Successfully")
         self.assertIn("Ticket: 123", self.notification.await_args.args[1])
 
+    def test_mt5_fill_classification_does_not_depend_on_sdk_constants(self):
+        for retcode, volume, expected in (
+            (10009, 0.1, "success"), (10010, 0.04, "partially_executed"),
+        ):
+            with self.subTest(retcode=retcode):
+                terminal = Mock()
+                terminal.initialize.return_value = True
+                terminal.symbol_info_tick.return_value = SimpleNamespace(ask=1.1, bid=1.0)
+                terminal.order_send.return_value = SimpleNamespace(
+                    retcode=retcode, order=123, volume=volume, price=1.1, comment="done"
+                )
+                # Missing SDK metadata must not turn a reported fill into an HTTP 500.
+                del terminal.TRADE_RETCODE_DONE
+                del terminal.TRADE_RETCODE_DONE_PARTIAL
+                self.notification.reset_mock()
+                with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
+                    response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["status"], expected)
+                self.assertEqual(response.json()["details"]["volume"], volume)
+                terminal.order_send.assert_called_once()
+                terminal.shutdown.assert_called_once()
+                self.notification.assert_awaited_once()
+                self.assertEqual(self.notification.await_args.kwargs["success"], expected == "success")
+
     def test_partial_mt5_fill_is_not_reported_as_retryable_failure(self):
         terminal = Mock()
         terminal.initialize.return_value = True

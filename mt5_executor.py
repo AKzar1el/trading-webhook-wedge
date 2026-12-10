@@ -17,6 +17,10 @@ logger = logging.getLogger(__name__)
 # Only documented rejection codes qualify as confirmed failures after submission.
 # Other codes (including new/unknown broker codes) require reconciliation.
 # https://www.mql5.com/en/docs/constants/errorswarnings/enum_trade_return_codes
+# Classify the documented wire codes locally, without reading SDK attributes
+# after an order may have executed.
+MT5_RETCODE_DONE = 10009
+MT5_RETCODE_DONE_PARTIAL = 10010
 CONFIRMED_REJECTION_RETCODES = frozenset({
     10004, 10006, 10007,  # Requote, rejected, canceled by trader
     10013, 10014, 10015, 10016, 10017, 10018, 10019, 10020, 10021, 10022,
@@ -141,8 +145,8 @@ def _execute_live_order(symbol, action, volume, magic):
     retcode = _read_order_result_field(result, "retcode")
     if type(retcode) is not int:
         raise MT5ExecutionUnknown("MT5 returned an invalid order outcome after submission.")
-    partial = retcode == mt5.TRADE_RETCODE_DONE_PARTIAL
-    if retcode != mt5.TRADE_RETCODE_DONE and not partial:
+    partial = retcode == MT5_RETCODE_DONE_PARTIAL
+    if retcode != MT5_RETCODE_DONE and not partial:
         if retcode in CONFIRMED_REJECTION_RETCODES:
             raise RuntimeError(f"order_send failed (code: {retcode})")
         raise MT5ExecutionUnknown("MT5 order outcome is not confirmed; reconciliation required.")
