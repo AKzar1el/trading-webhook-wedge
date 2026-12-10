@@ -75,6 +75,19 @@ curl --fail --silent --show-error -H "X-Wedge-Key: $WEDGE_API_KEY" http://127.0.
 
 With both opt-in flags disabled, the response is `{"mt5":"simulated","solana":"simulated"}`. MT5 may instead report `live_enabled` (explicit opt-in and local MT5 library available) or `live_unavailable` (explicit opt-in but library unavailable; requests fail rather than simulate). Solana may report `quote_only` when its explicit flag is enabled; it never signs or submits transactions. For offline practice, require `simulated` for both adapters and disable notification settings. The preflight does not contact the terminal, broker, quote provider or notification services, and is only a snapshot, not a guarantee of later request behavior or connectivity. It accepts `HEAD` and the trailing-slash alias, requires exactly one valid `X-Wedge-Key`, and returns `Cache-Control: no-store` on successes and authentication failures. Missing/invalid keys return 403; missing/invalid server key configuration returns 503. The canonical GET contract is documented in OpenAPI.
 
+### Validate an alert without dispatching it
+
+Use the authenticated `POST /webhook/validate` endpoint when setting up a relay or checking an alert payload before a simulation. It applies the same authentication, upload limits, JSON validation and engine-specific payload rules as `POST /webhook`, but never calls either adapter or sends a notification, even if execution flags are enabled. For example (Bash, with the key already configured):
+
+```bash
+curl --fail --silent --show-error \
+  -H "X-Wedge-Key: $WEDGE_API_KEY" -H 'Content-Type: application/json' \
+  --data '{"engine":"mt5","symbol":"EURUSD","action":"buy","volume":0.1}' \
+  http://127.0.0.1:8000/webhook/validate
+```
+
+HTTP 200 returns `{"status":"valid","engine":"mt5"}` (or `"solana"` for a Solana payload). Invalid alerts return the same ingress error status and body as `/webhook`; both URL spellings work without redirects and responses use `Cache-Control: no-store`. The validation result confirms only that the payload passed ingress checks, not broker symbol availability, tradability, liquidity, connectivity, or a successful execution. Do not treat it as an order acknowledgement or a deduplication check. The canonical operation is available in `/docs`.
+
 ---
 
 ## 🎯 Connecting to TradingView

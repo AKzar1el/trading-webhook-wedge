@@ -79,7 +79,9 @@ class WebhookBodyLimitMiddleware:
         root_path = scope.get("root_path", "")
         if root_path and path.startswith(root_path + "/"):
             path = path[len(root_path):]
-        is_webhook = scope["method"] == "POST" and path in ("/webhook", "/webhook/")
+        is_webhook = scope["method"] == "POST" and path in (
+            "/webhook", "/webhook/", "/webhook/validate", "/webhook/validate/"
+        )
         is_probe = scope["method"] in ("GET", "HEAD") and path in (
             "/health", "/health/", "/ready", "/ready/", "/capabilities", "/capabilities/"
         )
@@ -491,6 +493,11 @@ class WebhookAcknowledgement(BaseModel):
     ))
 
 
+class WebhookValidationResult(BaseModel):
+    status: Literal["valid"]
+    engine: Literal["mt5", "solana"]
+
+
 class HealthResponse(BaseModel):
     status: Literal["online"]
 
@@ -523,6 +530,25 @@ def _document_operational_responses(responses: dict[int, dict]) -> dict[int, dic
     }
 
 
+def _webhook_ingress_responses() -> dict[int, dict]:
+    return {
+        400: {"model": WebhookError, "description": "Invalid body framing, unreadable body, excessive JSON nesting or integer digits, or unsupported JSON encoding."},
+        403: {"model": WebhookError, "description": "Missing, invalid or ambiguous webhook key."},
+        408: {"model": WebhookError, "description": "Webhook body read timed out."},
+        413: {"model": WebhookError, "description": "Webhook body exceeds the upload limit."},
+        415: {"model": WebhookError, "description": "Unsupported webhook media type or content encoding.",
+              "headers": {"Accept-Encoding": {
+                  "description": "Present only when the request content encoding is unsupported.",
+                  "schema": {"type": "string", "enum": ["identity"]},
+              }}},
+        422: {"model": WebhookValidationError, "description": (
+            "Invalid JSON syntax or webhook payload, including duplicate JSON members. "
+            "Validation details omit submitted values and unknown field names."
+        )},
+        503: {"model": WebhookError, "description": "Webhook authentication is not configured correctly."},
+    }
+
+
 # Accept both URL spellings directly; webhook senders may not follow redirects.
 @app.post("/webhook/", dependencies=[Depends(get_api_key)], include_in_schema=False)
 @app.post(
@@ -541,21 +567,8 @@ def _document_operational_responses(responses: dict[int, dict]) -> dict[int, dic
             "Acknowledged: simulated, quote_only, success, partially_executed, or "
             "execution_unknown. Reconcile partial or unknown executions before retrying."
         )},
-        400: {"model": WebhookError, "description": "Invalid body framing, unreadable body, excessive JSON nesting or integer digits, or unsupported JSON encoding."},
-        403: {"model": WebhookError, "description": "Missing, invalid or ambiguous webhook key."},
-        408: {"model": WebhookError, "description": "Webhook body read timed out."},
-        413: {"model": WebhookError, "description": "Webhook body exceeds the upload limit."},
-        415: {"model": WebhookError, "description": "Unsupported webhook media type or content encoding.",
-              "headers": {"Accept-Encoding": {
-                  "description": "Present only when the request content encoding is unsupported.",
-                  "schema": {"type": "string", "enum": ["identity"]},
-              }}},
-        422: {"model": WebhookValidationError, "description": (
-            "Invalid JSON syntax or webhook payload, including duplicate JSON members. "
-            "Validation details omit submitted values and unknown field names."
-        )},
+        **_webhook_ingress_responses(),
         500: {"model": WebhookError, "description": "Adapter request failed; inspect local diagnostics."},
-        503: {"model": WebhookError, "description": "Webhook authentication is not configured correctly."},
     }),
 )
 async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
@@ -639,6 +652,21 @@ async def handle_alert(payload: AlertPayload, background_tasks: BackgroundTasks,
             
     else:
         raise HTTPException(status_code=400, detail="Invalid engine specified. Choose 'mt5' or 'solana'.")
+
+@app.post("/webhook/validate/", dependencies=[Depends(get_api_key), Depends(validate_raw_json)], include_in_schema=False)
+@app.post(
+    "/webhook/validate", response_model=WebhookValidationResult,
+    dependencies=[Depends(get_api_key), Depends(validate_raw_json)],
+    description=(
+        "Validate an alert using the same ingress and payload rules as POST /webhook. "
+        "Never dispatches an adapter, requests a quote, or sends a notification, regardless of execution mode. "
+        "A valid result confirms payload validation only, not provider connectivity or execution readiness."
+    ),
+    responses=_document_operational_responses({200: {}, **_webhook_ingress_responses()}),
+)
+async def validate_alert(payload: AlertPayload):
+    return WebhookValidationResult(status="valid", engine=payload.engine)
+
 
 @app.api_route("/health/", methods=["GET", "HEAD"], include_in_schema=False)
 @app.head("/health", include_in_schema=False)

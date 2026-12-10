@@ -194,6 +194,91 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(set(modes["mt5"]["enum"]), {"simulated", "live_enabled", "live_unavailable"})
         self.assertEqual(set(modes["solana"]["enum"]), {"simulated", "quote_only"})
 
+    def test_validate_webhook_never_dispatches_even_with_opt_ins(self):
+        with patch.dict(os.environ, {
+            "WEDGE_ENABLE_LIVE_MT5": "1", "WEDGE_ENABLE_SOLANA_QUOTES": "1",
+        }), patch.object(mt5_executor, "MT5_AVAILABLE", True), \
+                patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:
+            for root_path in ("", "/edge"):
+                with TestClient(webhook.app, root_path=root_path, follow_redirects=False) as client:
+                    for path in ("/webhook/validate", "/webhook/validate/"):
+                        for payload in (MT5_PAYLOAD, SOLANA_PAYLOAD):
+                            with self.subTest(path=path, root_path=root_path, engine=payload["engine"]):
+                                response = client.post(root_path + path, json=payload, headers=self.headers)
+                                self.assertEqual(response.status_code, 200, response.text)
+                                self.assertEqual(response.json(), {"status": "valid", "engine": payload["engine"]})
+                                self.assertEqual(response.headers["cache-control"], "no-store")
+                                self.assertNotIn("location", response.headers)
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+        self.notification.assert_not_awaited()
+
+    def test_validate_webhook_matches_ingress_rejections(self):
+        headers = {**self.headers, "Content-Type": "application/json"}
+        valid = json.dumps(MT5_PAYLOAD).encode()
+        fractional = json.dumps(SOLANA_PAYLOAD).replace("100000000", "100000000.0000000001").encode()
+        cases = (
+            (valid, {}, 403),
+            (valid, [("X-Wedge-Key", "unit-test-only")] * 2, 403),
+            (valid, {**headers, "Content-Encoding": "gzip"}, 415),
+            (valid, {**headers, "Content-Type": "text/plain"}, 415),
+            (valid, {**headers, "Content-Range": "bytes 0-5/6"}, 400),
+            (b"x" * (webhook.MAX_WEBHOOK_BODY_BYTES + 1), headers, 413),
+            (b"\xff", headers, 400),
+            (b"{", headers, 422),
+            (valid[:-1] + b', "action": "sell"}', headers, 422),
+            (fractional, headers, 422),
+            (valid[:-1] + b', "private_field": true}', headers, 422),
+        )
+        with patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:
+            for body, request_headers, status in cases:
+                with self.subTest(status=status, headers=request_headers, prefix=body[:20]):
+                    execution = self.client.post("/webhook", content=body, headers=request_headers)
+                    validation = self.client.post("/webhook/validate", content=body, headers=request_headers)
+                    self.assertEqual(execution.status_code, status)
+                    self.assertEqual(validation.status_code, status)
+                    self.assertEqual(validation.json(), execution.json())
+                    self.assertEqual(validation.headers["cache-control"], "no-store")
+                    self.assertEqual(validation.headers.get("accept-encoding"), execution.headers.get("accept-encoding"))
+            with patch.object(webhook, "API_KEY", ""):
+                response = self.client.post("/webhook/validate", content=valid, headers=headers)
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.headers["cache-control"], "no-store")
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+        self.notification.assert_not_awaited()
+
+    def test_validate_webhook_rejects_unauthenticated_and_oversized_uploads_before_reading(self):
+        for path, root_path in (("/webhook/validate", ""), ("/edge/webhook/validate/", "/edge")):
+            for key, status in ((b"wrong", 403), (b"unit-test-only", 413)):
+                with self.subTest(path=path, status=status):
+                    downstream = AsyncMock()
+                    middleware = webhook.WebhookBodyLimitMiddleware(downstream)
+                    receive = AsyncMock(side_effect=AssertionError("Body must not be read"))
+                    send = AsyncMock()
+                    asyncio.run(middleware({
+                        "type": "http", "method": "POST", "path": path, "root_path": root_path,
+                        "headers": [(b"x-wedge-key", key), (b"content-length", b"16385")],
+                    }, receive, send))
+                    receive.assert_not_awaited()
+                    downstream.assert_not_awaited()
+                    self.assertEqual(send.await_args_list[0].args[0]["status"], status)
+                    self.assertIn((b"cache-control", b"no-store"), send.await_args_list[0].args[0]["headers"])
+
+    def test_validate_webhook_openapi_reuses_payload_and_ingress_contract(self):
+        paths = self.client.get("/openapi.json").json()["paths"]
+        self.assertNotIn("/webhook/validate/", paths)
+        operation = paths["/webhook/validate"]["post"]
+        execution = paths["/webhook"]["post"]
+        self.assertEqual(operation["requestBody"], execution["requestBody"])
+        self.assertEqual(operation["security"], execution["security"])
+        self.assertEqual(set(operation["responses"]), set(execution["responses"]) - {"500"})
+        for status in operation["responses"].keys() - {"200"}:
+            self.assertEqual(operation["responses"][status], execution["responses"][status])
+        self.assertIn("Cache-Control", operation["responses"]["200"]["headers"])
+
     def test_probe_methods_and_slash_aliases_do_not_redirect_or_dispatch(self):
         with patch.object(webhook, "execute_mt5_order") as mt5, \
                 patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:
