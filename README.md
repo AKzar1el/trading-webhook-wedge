@@ -192,6 +192,18 @@ Response status is `simulated` for a dry run, `quote_only` for a Solana quote, `
 
 For both MT5 reconciliation statuses, `details` includes the validated `symbol`, `action`, `requested_volume` (lots), and `magic_number` (the request's MT5 magic number as a decimal string, preserving all 64-bit identifier digits in JavaScript clients). Use these fields alongside the original alert time and terminal or broker records. The magic number is not a unique order ID or deduplication key. An unknown outcome includes a review message but no invented ticket or filled volume; only a partial fill includes confirmed fill details. Do not retry an ambiguous submission merely because a matching record is not immediately visible.
 
+**Inspect a saved reconciliation acknowledgement offline**
+
+Save the original HTTP 200 response body for a partial or unknown MT5 outcome as `ack.json` (keep the original alert time and optional correlation ID separately). Create a concise, machine-readable review record without starting the server or contacting a terminal:
+
+```bash
+python reconciliation_report.py ack.json
+```
+
+The report includes the request context, `reconciliation_required: true`, and, for a partial outcome only, `reported_fill` with the reported volume, price and order ticket as a lossless decimal string ("0" means no ticket available). An unknown outcome never invents a fill or ticket. It omits free-text broker comments and marks the source as `saved_acknowledgement_unverified`: the file itself cannot prove authenticity or actual execution. Use the record for manual comparison with the original alert and terminal or broker records, not as permission to retry.
+
+The command accepts only the two reconciliation acknowledgement shapes, as unambiguous UTF-8 JSON up to 64 KiB. Exit 0 means the record was parsed, not that reconciliation succeeded; exit 1 means the input could not be read or was invalid or unsupported. It does not interpret missing acknowledgements, other statuses or HTTP errors. No credentials, adapter imports, requests, order placement or notification configuration are needed.
+
 The generated OpenAPI contract at `/openapi.json` (interactive documentation at `/docs`) describes webhook authentication, ingress errors and adapter failures. The request schema includes example payloads for both engines. Use examples only in a simulation-only environment; the examples do not override the server's execution settings. Its HTTP 200 acknowledgement schema describes six typed variants, identified by `status` and `platform`: two simulated variants, Solana quote-only, and MT5 full, partial and unknown outcomes. HTTP 200 is an acknowledgement, not necessarily a confirmed execution: inspect the response `status`, especially `partially_executed` and `execution_unknown`, before deciding whether to submit another order.
 
 The quote-only schema describes the validated input and output mints, decimal-string raw amounts, exact-input swap mode and slippage while retaining additional provider metadata. MT5 partial and unknown variants expose the original request context for reconciliation; an unknown outcome has no confirmed fill or ticket. Existing JSON responses are unchanged. The MT5 ticket remains an unsigned 64-bit JSON integer, so clients that use JavaScript numbers should use a lossless parser for large tickets. The typed schemas document existing responses without introducing response validation after an order might have been submitted.

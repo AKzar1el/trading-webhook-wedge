@@ -19,6 +19,7 @@ import app as webhook
 import mt5_executor
 import solana_executor
 from http_framing import HTTPBodyTooLarge, InvalidHTTPFraming, declared_body_length
+from reconciliation_report import report_from_bytes
 
 
 MT5_PAYLOAD = {"engine": "mt5", "symbol": "EURUSD", "action": "buy", "volume": 0.1}
@@ -2568,6 +2569,10 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(result["details"]["action"], "buy")
         self.assertEqual(result["details"]["magic_number"], "123456")
         self.assertIs(result["details"]["partial"], True)
+        report = report_from_bytes(response.content)
+        self.assertEqual(report["reported_fill"], {"ticket": "456", "volume": 0.04, "price": 1.1})
+        self.assertEqual(report["requested_volume"], 0.1)
+        self.assertTrue(report["reconciliation_required"])
         self.assertEqual(self.notification.await_args.args[0], "Trade Partially Executed (Review Required)")
         self.assertIn("Filled volume: 0.04", self.notification.await_args.args[1])
         self.assertIn("Requested volume: 0.1", self.notification.await_args.args[1])
@@ -2613,6 +2618,10 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual(details["magic_number"], str(2**63 - 1))
                 self.assertNotIn("ticket", details)
                 self.assertNotIn("volume", details)
+                report = report_from_bytes(response.content)
+                self.assertEqual(report["magic_number"], str(2**63 - 1))
+                self.assertTrue(report["reconciliation_required"])
+                self.assertNotIn("reported_fill", report)
                 self.assertEqual(terminal.order_send.call_args.args[0]["magic"], 2**63 - 1)
                 self.assertNotIn("private broker diagnostic", response.text)
                 self.assertNotIn("private broker diagnostic", "\n".join(logs.output))
