@@ -1,0 +1,10 @@
+{
+  "issues": [
+    {
+      "loc": [
+        "body"
+      ],
+      "type": "duplicate_json_key"
+    }
+  ]
+}

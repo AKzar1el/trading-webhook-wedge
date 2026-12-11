@@ -587,6 +587,30 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual((report["status"], report["passed"], report["failed"]),
                                  ("passed", 3, 0))
 
+    def test_checked_in_relay_rehearsal_suite(self):
+        from relay_rehearsal import main
+
+        suite = Path(__file__).resolve().parents[1] / "examples" / "relay" / "suite.json"
+        with patch.dict(os.environ, {
+            "WEDGE_API_KEY": "", "WEDGE_ENABLE_LIVE_MT5": "1",
+            "WEDGE_ENABLE_SOLANA_QUOTES": "1",
+        }), patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana, \
+                patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            self.assertEqual(main(["--in-process", "--suite-file", str(suite)]), 0)
+            report = json.loads(stdout.getvalue())
+            self.assertEqual((report["status"], report["passed"], report["failed"]),
+                             ("passed", 5, 0))
+            self.assertEqual(report["transport"], "in_process")
+            self.assertEqual([(a["case"], a["status"]) for a in report["alerts"]], [
+                ("mt5-normalized", "simulated"), ("solana-buy", "simulated"),
+                ("solana-sell", "simulated"), ("duplicate-member", "rejected"),
+                ("fractional-raw-amount", "rejected"),
+            ])
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+        self.notification.assert_not_awaited()
+
     def test_relay_rehearsal_suite_validates_every_fixture_before_http(self):
         from relay_rehearsal import main
 

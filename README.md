@@ -149,6 +149,14 @@ Both safe endpoints must return HTTP 422 with the expected issue locations and e
 
 ### Run a reusable relay regression suite
 
+Start with the checked-in [example suite](examples/relay/suite.json), using the installed dependencies and running from the repository root:
+
+```bash
+python relay_rehearsal.py --in-process --suite-file examples/relay/suite.json
+```
+
+The expected result is `status: passed`, `passed: 5`, `failed: 0`: three simulated acknowledgements (MT5 normalization and lossless magic number, Solana buy and sell mint direction with exact slippage conversion) and two expected rejections (duplicate members and fractional raw amounts). No API key, server, broker, wallet, or external network is needed. Copy the whole `examples/relay/` directory to create your own regression suite; preserve raw alert bytes, adjust the independently expected outcomes, and keep credentials out of the fixtures. The intentionally invalid duplicate-member fixture is raw input, not a JSON document to reformat.
+
 When maintaining several alert templates, save their raw alert and expectation files together and create a manifest such as `fixtures/suite.json`:
 
 ```json

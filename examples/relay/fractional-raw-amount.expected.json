@@ -1,0 +1,11 @@
+{
+  "issues": [
+    {
+      "loc": [
+        "body",
+        "volume"
+      ],
+      "type": "solana_raw_amount"
+    }
+  ]
+}

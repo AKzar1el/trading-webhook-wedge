@@ -1,0 +1,10 @@
+{
+  "platform": "MT5",
+  "details": {
+    "mock": true,
+    "symbol": "EURUSD",
+    "action": "sell",
+    "volume": 1,
+    "magic_number": "9223372036854775807"
+  }
+}

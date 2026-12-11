@@ -1,0 +1,10 @@
+{
+  "platform": "Solana",
+  "details": {
+    "mock": true,
+    "input_mint": "So11111111111111111111111111111111111111112",
+    "output_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "amount": 100000000,
+    "slippage_bps": 28
+  }
+}

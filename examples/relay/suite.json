@@ -1,0 +1,27 @@
+[
+  {
+    "name": "mt5-normalized",
+    "alert": "mt5-normalized.json",
+    "expect": "mt5-normalized.expected.json"
+  },
+  {
+    "name": "solana-buy",
+    "alert": "solana-buy.json",
+    "expect": "solana-buy.expected.json"
+  },
+  {
+    "name": "solana-sell",
+    "alert": "solana-sell.json",
+    "expect": "solana-sell.expected.json"
+  },
+  {
+    "name": "duplicate-member",
+    "alert": "duplicate-member.json",
+    "expect": "duplicate-member.expected.json"
+  },
+  {
+    "name": "fractional-raw-amount",
+    "alert": "fractional-raw-amount.json",
+    "expect": "fractional-raw-amount.expected.json"
+  }
+]
