@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 from collections import Counter
 from dataclasses import dataclass
@@ -37,6 +38,8 @@ _CASES = (
     ),
 )
 _MAX_FIXTURE_BYTES = 16 * 1024
+_MAX_SUITE_CASES = 32
+_CASE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 
 @dataclass(frozen=True)
@@ -110,6 +113,52 @@ def load_custom_case(alert_file, expect_file):
     return payload, platform, details
 
 
+def _suite_fixture(root, value):
+    if not isinstance(value, str) or not value:
+        raise RehearsalError("Suite fixture paths must be relative to the suite directory.")
+    try:
+        path = Path(value)
+        if path.anchor or ".." in path.parts:
+            raise ValueError
+        resolved = (root / path).resolve(strict=True)
+        if not resolved.is_relative_to(root) or not resolved.is_file():
+            raise ValueError
+    except (OSError, ValueError, RuntimeError):
+        raise RehearsalError("Suite fixture must be a readable file within the suite directory.") from None
+    return resolved
+
+
+def load_suite(suite_file):
+    """Preload all cases before allowing any local HTTP requests."""
+    try:
+        path = Path(suite_file).resolve(strict=True)
+        if not path.is_file():
+            raise ValueError
+        manifest = json.loads(decode_json_wire_text(_read_fixture(path, "Suite")),
+                              object_pairs_hook=_unique_object)
+    except (OSError, ValueError, RuntimeError):
+        raise RehearsalError("Suite must be a readable, unambiguous UTF-8 JSON file (up to 16 KiB).") from None
+    if not isinstance(manifest, list) or not 1 <= len(manifest) <= _MAX_SUITE_CASES:
+        raise RehearsalError(f"Suite must contain 1 to {_MAX_SUITE_CASES} cases.")
+    cases, names = [], set()
+    for index, entry in enumerate(manifest, 1):
+        if (not isinstance(entry, dict) or set(entry) != {"name", "alert", "expect"}
+                or not isinstance(entry["name"], str)
+                or not _CASE_NAME.fullmatch(entry["name"])):
+            raise RehearsalError(f"Suite case {index}: expected name, alert and expect.")
+        name = entry["name"]
+        if name in names:
+            raise RehearsalError(f"Suite case {index}: duplicate case name.")
+        names.add(name)
+        try:
+            case = load_custom_case(_suite_fixture(path.parent, entry["alert"]),
+                                    _suite_fixture(path.parent, entry["expect"]))
+        except RehearsalError as exc:
+            raise RehearsalError(f"Suite case {name}: {exc}") from None
+        cases.append((name, case))
+    return cases
+
+
 def _post(client, path, payload, headers, engine, expected_status=200):
     stage = f"{engine} {path}"
     try:
@@ -167,26 +216,49 @@ def rehearse(client, key, cases=_CASES):
     return results
 
 
+def rehearse_suite(client, key, cases):
+    """Return all named outcomes, even when an individual case fails."""
+    if not key:
+        raise RehearsalError("Set WEDGE_API_KEY to the local server's configured key.")
+    results = []
+    failed = 0
+    for name, case in cases:
+        try:
+            result, = rehearse(client, key, (case,))
+        except RehearsalError as exc:
+            failed += 1
+            result = {"status": "failed", "error": str(exc)}
+        results.append({"case": name, **result})
+    return {"status": "failed" if failed else "passed", "passed": len(results) - failed,
+            "failed": failed, "alerts": results}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8000, help="Local server port (default: 8000).")
     parser.add_argument("--alert-file", help="Raw JSON alert to validate and simulate.")
     parser.add_argument("--expect-file", help="JSON expected normalized intent or HTTP 422 issues.")
+    parser.add_argument("--suite-file", help="JSON manifest of named alert/expectation file pairs.")
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
     if bool(args.alert_file) != bool(args.expect_file):
         parser.error("--alert-file and --expect-file must be supplied together")
+    if args.suite_file and args.alert_file:
+        parser.error("--suite-file cannot be combined with --alert-file or --expect-file")
     try:
-        cases = (load_custom_case(args.alert_file, args.expect_file),) if args.alert_file else _CASES
+        cases = (load_suite(args.suite_file) if args.suite_file else
+                 (load_custom_case(args.alert_file, args.expect_file),) if args.alert_file else _CASES)
         with httpx.Client(base_url=f"http://127.0.0.1:{args.port}", timeout=5.0,
                           follow_redirects=False, trust_env=False) as client:
-            results = rehearse(client, os.getenv("WEDGE_API_KEY", ""), cases)
+            key = os.getenv("WEDGE_API_KEY", "")
+            report = (rehearse_suite(client, key, cases) if args.suite_file else
+                      {"status": "passed", "alerts": rehearse(client, key, cases)})
     except RehearsalError as exc:
         print(f"Rehearsal failed: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps({"status": "passed", "alerts": results}, indent=2))
-    return 0
+    print(json.dumps(report, indent=2))
+    return 0 if report["status"] == "passed" else 1
 
 
 if __name__ == "__main__":

@@ -139,6 +139,26 @@ To rehearse a relay's handling of invalid alerts, use the same command with an e
 
 Both safe endpoints must return HTTP 422 with the expected issue locations and error codes, including the number of occurrences, and echo the request ID. The client ignores issue order and human-readable message wording. A successful rehearsal reports `status: rejected`, `http_status: 422`, and the issue count for that alert within an overall `status: passed` report. An unexpected acceptance, different error, missing correlation ID, or mismatched issues exits 1 without printing the response body. This mode tests payload-validation errors only, not authentication, transport, or provider failures.
 
+### Run a reusable relay regression suite
+
+When maintaining several alert templates, save their raw alert and expectation files together and create a manifest such as `fixtures/suite.json`:
+
+```json
+[
+  {"name":"mt5-normalized","alert":"mt5.json","expect":"mt5.expected.json"},
+  {"name":"solana-normalized","alert":"solana.json","expect":"solana.expected.json"},
+  {"name":"duplicate-member","alert":"duplicate.json","expect":"duplicate.expected.json"}
+]
+```
+
+```bash
+python relay_rehearsal.py --suite-file fixtures/suite.json
+```
+
+Each expectation uses the same normalized-intent or HTTP 422 issue format documented above. A suite contains 1 to 32 cases, with unique non-secret names (1 to 64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit). Fixture paths must be relative to the manifest's directory and resolve to files within it. The manifest and each fixture are limited to 16 KiB. All fixtures are loaded and checked before any requests; invalid configuration exits 1 with a redacted diagnostic.
+
+The JSON report includes the overall `status`, counts of `passed` and `failed` cases, and the named `alerts` in manifest order. A verified rejection counts as a pass. Failed checks identify the case and redacted reason, and subsequent cases still run. Exit 0 means every case matched its expectation; exit 1 means at least one failed. The suite cannot be combined with the single-fixture options. Like the individual rehearsal, it sends only local validation and simulation requests, never dispatches an order, contacts a quote provider or sends a notification. Keep keys and sensitive payloads out of committed fixtures.
+
 ### Correlate relay requests with acknowledgements
 
 A trusted relay can attach an optional `X-Wedge-Request-ID` header to `/webhook/validate`, `/webhook/simulate`, or `/webhook`. The bridge echoes the same ID in the response header on handled successes and errors after authentication, including simulated acknowledgements, quote-only results and MT5 reconciliation responses. This lets a relay associate a response with its own alert record without changing the JSON payload or response envelope.

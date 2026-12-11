@@ -479,6 +479,114 @@ class WebhookTests(unittest.TestCase):
                 solana.assert_not_awaited()
             self.notification.assert_not_awaited()
 
+    def test_relay_rehearsal_suite_reports_all_cases_without_dispatch(self):
+        from relay_rehearsal import main
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            details = {"mock": True, "symbol": "EURUSD", "action": "buy", "volume": 0.1,
+                       "magic_number": "123456"}
+            cases = [
+                ("mt5", {**MT5_PAYLOAD, "magic_number": 123456},
+                 {"platform": "MT5", "details": details}),
+                ("wrong-intent", {**MT5_PAYLOAD, "magic_number": 123456},
+                 {"platform": "MT5", "details": {**details, "action": "sell"}}),
+                ("duplicate", '{"engine":"mt5","engine":"mt5"}',
+                 {"issues": [{"loc": ["body"], "type": "duplicate_json_key"}]}),
+                ("solana", json.dumps(SOLANA_PAYLOAD)[:-1] + ',"slippage":0.289999999999999999999}',
+                 {"platform": "Solana", "details": {
+                     "mock": True, "input_mint": "So11111111111111111111111111111111111111112",
+                     "output_mint": SOLANA_PAYLOAD["symbol"], "amount": 100000000,
+                     "slippage_bps": 28,
+                 }}),
+            ]
+            manifest = []
+            for name, payload, expected in cases:
+                alert = root / f"{name}.json"
+                expectation = root / f"{name}.expected.json"
+                alert.write_text(payload if isinstance(payload, str) else json.dumps(payload),
+                                 encoding="utf-8")
+                expectation.write_text(json.dumps(expected), encoding="utf-8")
+                manifest.append({"name": name, "alert": alert.name, "expect": expectation.name})
+            suite = root / "suite.json"
+            suite.write_text(json.dumps(manifest), encoding="utf-8")
+            with patch.dict(os.environ, {
+                "WEDGE_API_KEY": self.headers["X-Wedge-Key"],
+                "WEDGE_ENABLE_LIVE_MT5": "1", "WEDGE_ENABLE_SOLANA_QUOTES": "1",
+            }), patch.object(webhook, "execute_mt5_order") as mt5, \
+                    patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana, \
+                    patch("relay_rehearsal.httpx.Client", return_value=self.client) as client, \
+                    patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                self.assertEqual(main(["--suite-file", str(suite)]), 1)
+                result = json.loads(stdout.getvalue())
+                self.assertEqual((result["status"], result["passed"], result["failed"]),
+                                 ("failed", 3, 1))
+                self.assertEqual([a["case"] for a in result["alerts"]],
+                                 ["mt5", "wrong-intent", "duplicate", "solana"])
+                self.assertEqual([a["status"] for a in result["alerts"]],
+                                 ["simulated", "failed", "rejected", "simulated"])
+                self.assertIn("simulated intent mismatch: action", result["alerts"][1]["error"])
+                self.assertNotIn("EURUSD", result["alerts"][1]["error"])
+                self.assertNotEqual(result["alerts"][0]["request_id"],
+                                    result["alerts"][2]["request_id"])
+                self.assertEqual(result["alerts"][3]["details"]["slippage_bps"], 28)
+                self.assertFalse(client.call_args.kwargs["trust_env"])
+                mt5.assert_not_called()
+                solana.assert_not_awaited()
+            self.notification.assert_not_awaited()
+            suite.write_text(json.dumps([manifest[0], manifest[2], manifest[3]]), encoding="utf-8")
+            with patch.dict(os.environ, {"WEDGE_API_KEY": self.headers["X-Wedge-Key"]}), \
+                    patch("relay_rehearsal.httpx.Client", return_value=self.client), \
+                    patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                self.assertEqual(main(["--suite-file", str(suite)]), 0)
+                report = json.loads(stdout.getvalue())
+                self.assertEqual((report["status"], report["passed"], report["failed"]),
+                                 ("passed", 3, 0))
+
+    def test_relay_rehearsal_suite_validates_every_fixture_before_http(self):
+        from relay_rehearsal import main
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "alert.json").write_text(json.dumps(MT5_PAYLOAD), encoding="utf-8")
+            (root / "expected.json").write_text(json.dumps({
+                "platform": "MT5", "details": {"mock": True, "symbol": "EURUSD",
+                    "action": "buy", "volume": 0.1, "magic_number": "0"},
+            }), encoding="utf-8")
+            (root / "bad.json").write_text('{"secret":"sensitive"}', encoding="utf-8")
+            valid = {"name": "valid", "alert": "alert.json", "expect": "expected.json"}
+            suite = root / "suite.json"
+            invalid_suites = [
+                [],
+                [dict(valid, name=f"case-{i}") for i in range(33)],
+                [valid, valid],
+                [valid, {**valid, "name": "bad", "expect": "bad.json"}],
+                [valid, {**valid, "name": "bad", "alert": "../sensitive.json"}],
+                [valid, {**valid, "name": "bad", "alert": str(root / "alert.json")}],
+                [{**valid, "name": "bad\nname"}],
+                [{**valid, "extra": True}],
+            ]
+            for manifest in invalid_suites:
+                with self.subTest(manifest=manifest):
+                    suite.write_text(json.dumps(manifest), encoding="utf-8")
+                    with patch("relay_rehearsal.httpx.Client") as client, \
+                            patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                        self.assertEqual(main(["--suite-file", str(suite)]), 1)
+                        self.assertNotIn("sensitive", stderr.getvalue())
+                        client.assert_not_called()
+            suite.write_text('[{"name":"valid","name":"duplicate","alert":"alert.json",'
+                             '"expect":"expected.json"}]', encoding="utf-8")
+            with patch("relay_rehearsal.httpx.Client") as client, \
+                    patch("sys.stderr", new_callable=io.StringIO):
+                self.assertEqual(main(["--suite-file", str(suite)]), 1)
+                client.assert_not_called()
+            with patch("relay_rehearsal.httpx.Client") as client, \
+                    patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit) as exc:
+                main(["--suite-file", str(suite), "--alert-file", "alert.json",
+                      "--expect-file", "expected.json"])
+            self.assertEqual(exc.exception.code, 2)
+            client.assert_not_called()
+
     def test_relay_rehearsal_rejection_contract_rejects_mismatches(self):
         from collections import Counter
         from relay_rehearsal import RejectedAlert, RehearsalError, rehearse
