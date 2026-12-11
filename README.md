@@ -224,6 +224,14 @@ The report contains counts of `matched`, `mismatched` and `invalid` pairs, and t
 
 The separate `review_queue` lists case names and machine-readable reasons in manifest order: `mt5_reconciliation_required` (partial or unknown acknowledgement, even if intent matched), `intent_mismatch` (compare the saved and expected fields), or `invalid_pair` (inspect the redacted diagnostic and original evidence). A case can have multiple reasons. The queue is empty when no such cases are identified. It is an offline review aid, not a dispatch or retry list; the comparison status and exit codes remain unchanged. Always inspect the queue even when the command exits 0.
 
+For automated review workflows, opt into `--require-clear-review` on either a single pair or a manifest:
+
+```bash
+python archive_report.py --manifest archive/manifest.json --require-clear-review
+```
+
+This returns exit 3 when all intent comparisons match but the saved evidence still requires MT5 reconciliation. Exit 1 (invalid evidence) and exit 2 (intent mismatch) retain precedence. Exit 0 means matching intent and no identified review item, not authenticated evidence or permission to dispatch or retry. The JSON report is unchanged and remains available on standard output for every successfully generated report, including exit 3. Without this option, existing exit behavior is unchanged.
+
 Use 1 to 32 cases, with unique non-secret names (1 to 64 ASCII letters, digits, dots, underscores or hyphens, beginning with a letter or digit). The manifest is limited to 16 KiB; alert and acknowledgement size limits remain unchanged. Both paths must be relative to and resolve inside the manifest's directory. Invalid manifest structure is rejected before processing; missing or invalid individual files are reported per case. The command never changes input files, calls execution adapters or makes external requests. Keep the report private: valid cases contain selected saved intent and quote or partial-fill fields.
 
 ### Correlate relay requests with acknowledgements

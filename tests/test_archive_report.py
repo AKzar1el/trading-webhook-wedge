@@ -50,7 +50,7 @@ def simulated_ack(platform):
 
 
 class ArchiveReportTests(unittest.TestCase):
-    def run_report(self, alert, saved):
+    def run_report(self, alert, saved, *options):
         raw = saved if isinstance(saved, bytes) else json.dumps(saved).encode()
         with tempfile.TemporaryDirectory() as directory:
             ack_file, alert_file = (Path(directory) / name for name in ("ack.json", "alert.json"))
@@ -66,7 +66,7 @@ class ArchiveReportTests(unittest.TestCase):
                     patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
                                  side_effect=AssertionError("network prohibited")) as async_http, \
                     redirect_stdout(stdout), redirect_stderr(stderr):
-                code = main([str(ack_file), str(alert_file)])
+                code = main([str(ack_file), str(alert_file), *options])
             mt5.assert_not_called()
             solana.assert_not_awaited()
             sync_http.assert_not_called()
@@ -166,7 +166,7 @@ class ArchiveReportTests(unittest.TestCase):
                 self.assertNotIn("private", error)
 
 
-    def run_batch(self, entries, manifest=None):
+    def run_batch(self, entries, manifest=None, options=()):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             cases = []
@@ -189,7 +189,7 @@ class ArchiveReportTests(unittest.TestCase):
                     patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
                                  side_effect=AssertionError("network prohibited")) as async_http, \
                     redirect_stdout(stdout), redirect_stderr(stderr):
-                code = main(["--manifest", str(path)])
+                code = main(["--manifest", str(path), *options])
             mt5.assert_not_called()
             solana.assert_not_awaited()
             sync_http.assert_not_called()
@@ -257,6 +257,33 @@ class ArchiveReportTests(unittest.TestCase):
             {"name": "last", "reasons": ["intent_mismatch"]},
         ])
         self.assertNotIn("private", output)
+
+    def test_require_clear_review_preserves_report_and_comparison_precedence(self):
+        cases = [
+            (MT5_ALERT, simulated_ack("MT5"), 0),
+            (SOLANA_ALERT, quote_ack(), 0),
+            (MT5_ALERT, mt5_ack(), 3),
+            (MT5_ALERT, mt5_ack("partially_executed"), 3),
+            (MT5_ALERT.replace(b'"volume":1', b'"volume":2'), mt5_ack(), 2),
+            (MT5_ALERT, b"invalid", 1),
+        ]
+        for alert, ack, expected in cases:
+            with self.subTest(expected=expected, ack=ack):
+                default = self.run_report(alert, ack)
+                strict = self.run_report(alert, ack, "--require-clear-review")
+                self.assertEqual(strict, (expected, *default[1:]))
+                entries = [("sample", alert, ack)]
+                default = self.run_batch(entries)
+                strict = self.run_batch(entries, options=("--require-clear-review",))
+                self.assertEqual(strict, (expected, *default[1:]))
+
+    def test_require_clear_review_checks_all_batch_cases(self):
+        cases = [("unknown", MT5_ALERT, mt5_ack()),
+                 ("good", SOLANA_ALERT, quote_ack())]
+        code, output, error = self.run_batch(cases, options=("--require-clear-review",))
+        self.assertEqual((code, error), (3, ""))
+        self.assertEqual(json.loads(output)["counts"], {
+            "matched": 2, "mismatched": 0, "invalid": 0})
 
     def test_batch_exit_codes(self):
         for alert, expected_code, status in (

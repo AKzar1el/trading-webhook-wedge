@@ -123,6 +123,8 @@ def main(argv=None):
     parser.add_argument("ack_file", nargs="?", help="Saved simulated, MT5 partial/unknown or Solana quote-only acknowledgement.")
     parser.add_argument("alert_file", nargs="?", help="Original raw webhook alert (up to 16 KiB).")
     parser.add_argument("--manifest", help="JSON manifest of named archived alert and acknowledgement pairs.")
+    parser.add_argument("--require-clear-review", action="store_true",
+                        help="Exit 3 for matched intent with outstanding review; preserve exits 1 and 2.")
     args = parser.parse_args(argv)
     if args.manifest is not None:
         if args.ack_file is not None or args.alert_file is not None:
@@ -133,13 +135,17 @@ def main(argv=None):
         if args.manifest is not None:
             report = report_from_manifest(args.manifest)
             status = report["status"]
+            needs_review = bool(report["review_queue"])
         else:
             report = report_from_alert(args.ack_file, args.alert_file)
             status = report["context_comparison"]["status"]
+            needs_review = report.get("reconciliation_required") is True
     except (OSError, ValueError, RehearsalError) as exc:
         print(f"Archive report failed: {_error_message(exc)}", file=sys.stderr)
         return 1
     print(json.dumps(report, indent=2, allow_nan=False))
+    if args.require_clear_review and status == "matched" and needs_review:
+        return 3
     return {"matched": 0, "mismatched": 2, "invalid": 1}[status]
 
 
