@@ -317,6 +317,77 @@ class WebhookTests(unittest.TestCase):
             solana.assert_not_awaited()
         self.notification.assert_not_awaited()
 
+    def test_relay_preflight_reports_modes_without_dispatch(self):
+        from relay_rehearsal import preflight
+
+        with patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:
+            report = preflight(self.client, self.headers["X-Wedge-Key"])
+            self.assertEqual(report, {"status": "passed", "health": "online",
+                                      "readiness": "ready", "capabilities": {
+                                          "mt5": "simulated", "solana": "simulated"}})
+            with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1",
+                                         "WEDGE_ENABLE_SOLANA_QUOTES": "1"}):
+                report = preflight(self.client, self.headers["X-Wedge-Key"])
+                self.assertEqual(report["status"], "failed")
+                self.assertEqual(report["capabilities"], {"mt5": "live_unavailable",
+                                                         "solana": "quote_only"})
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+        self.notification.assert_not_awaited()
+
+    def test_relay_preflight_cli_and_option_conflicts(self):
+        from relay_rehearsal import main
+
+        with patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            self.assertEqual(main(["--preflight", "--in-process"]), 0)
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(report["status"], "passed")
+            self.assertEqual(report["transport"], "in_process")
+        with patch.dict(os.environ, {"WEDGE_API_KEY": self.headers["X-Wedge-Key"],
+                                     "WEDGE_ENABLE_SOLANA_QUOTES": "1"}), \
+                patch("relay_rehearsal.httpx.Client", return_value=self.client), \
+                patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            self.assertEqual(main(["--preflight"]), 1)
+            self.assertEqual(json.loads(stdout.getvalue())["capabilities"]["solana"], "quote_only")
+        for extra in (["--suite-file", "suite.json"], ["--alert-file", "alert.json"],
+                      ["--capture-alert-file", "alert.json"], ["--output-file", "out.json"]):
+            with self.subTest(extra=extra), patch("sys.stderr", new_callable=io.StringIO), \
+                    self.assertRaises(SystemExit) as exc:
+                main(["--preflight", *extra])
+            self.assertEqual(exc.exception.code, 2)
+
+    def test_relay_preflight_rejects_bad_probe_without_forwarding_key(self):
+        from relay_rehearsal import RehearsalError, preflight
+
+        for path, code, body, cache in (
+            ("/health", 307, {"secret": "sensitive body"}, "no-store"),
+            ("/ready", 503, {"secret": "sensitive body"}, "no-store"),
+            ("/capabilities", 403, {"secret": "sensitive body"}, "no-store"),
+            ("/capabilities", 200, {"mt5": "sensitive body", "solana": "simulated"}, "no-store"),
+            ("/health", 200, {"status": "online"}, "public"),
+        ):
+            calls = []
+
+            def handler(request):
+                calls.append(request.url.path)
+                self.assertEqual(request.method, "GET")
+                self.assertEqual(request.headers.get("X-Wedge-Key"),
+                                 "unit-test-only" if request.url.path == "/capabilities" else None)
+                if request.url.path == path:
+                    return httpx.Response(code, json=body, headers={"Location": "/webhook", "Cache-Control": cache})
+                return httpx.Response(200, json={"status": "online" if request.url.path == "/health" else "ready"},
+                                      headers={"Cache-Control": "no-store"})
+
+            with self.subTest(path=path, code=code, cache=cache), httpx.Client(
+                base_url="http://127.0.0.1:8000", transport=httpx.MockTransport(handler), follow_redirects=True,
+            ) as client:
+                with self.assertRaises(RehearsalError) as exc:
+                    preflight(client, "unit-test-only")
+                self.assertNotIn("sensitive body", str(exc.exception))
+                self.assertEqual(calls, ["/health", "/ready", "/capabilities"][:
+                    ["/health", "/ready", "/capabilities"].index(path) + 1])
+
     def test_relay_rehearsal_checks_both_adapters_without_dispatch(self):
         from relay_rehearsal import rehearse
 

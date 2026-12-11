@@ -103,6 +103,18 @@ curl --fail --silent --show-error \
 
 The acknowledgement contains normalized MT5 symbol, action, lot size and `magic_number` (a decimal string so all 64-bit identifier digits survive JavaScript parsing), or the Solana input/output mints, raw input amount and `slippage_bps` (whole basis points, rounded down exactly as in the quote path). For example, a Solana slippage of 1.139% produces `slippage_bps: 113`. Both the explicit rehearsal and ordinary simulated webhook include these fields. It is not a market or fill simulation: it supplies no price, quote, order ticket or transaction signature. Use this endpoint to verify normalized request intent and acknowledgement parsing, not to infer execution readiness. The canonical operation is documented in `/docs`; its HTTP 200 response in `/openapi.json` describes two typed variants distinguished by `platform` (`MT5` or `Solana`), so relay clients can select the corresponding details schema without guessing from field names. This does not change the acknowledgement JSON.
 
+### Check local simulation readiness without sending an alert
+
+With the local server running and the relay key configured in your shell:
+
+```bash
+python relay_rehearsal.py --preflight
+```
+
+This GET-only check verifies `/health`, `/ready`, and authenticated `/capabilities`, including their `no-store` cache policy. It sends the key only to `/capabilities`, never follows redirects or uses environment proxies, and sends no webhook payload. Exit 0 means the probes passed and both adapter modes are `simulated`. If either adapter is configured for live MT5 or quote-only Solana, the JSON report includes the actual modes and exits 1. Failed probes also exit 1 with a redacted diagnostic identifying the endpoint. Use `--port` for another local port.
+
+To check the bundled application without running a server or configuring a key, use `python relay_rehearsal.py --preflight --in-process`. This checks disposable simulation configuration, not the configuration of a separately running server. Neither mode checks provider connectivity, verifies execution readiness, or guarantees that configuration will remain unchanged. The command cannot be combined with alert, suite, or capture fixtures.
+
 ### Run the local relay rehearsal
 
 With the server running on `127.0.0.1` and the same `WEDGE_API_KEY` set in a second shell, run:

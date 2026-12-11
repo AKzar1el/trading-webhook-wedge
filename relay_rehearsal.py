@@ -179,6 +179,42 @@ def _post(client, path, payload, headers, engine, expected_status=200):
     return body
 
 
+def _get_probe(client, path, headers=None):
+    try:
+        response = client.get(path, headers=headers, follow_redirects=False)
+    except (httpx.HTTPError, ValueError, UnicodeError):
+        raise RehearsalError(f"{path}: request failed; check the local server and key.") from None
+    if response.status_code != 200:
+        raise RehearsalError(f"{path}: unexpected HTTP {response.status_code}.")
+    if "no-store" not in {part.strip().lower() for part in
+                          response.headers.get("Cache-Control", "").split(",")}:
+        raise RehearsalError(f"{path}: missing no-store cache policy.")
+    try:
+        body = json.loads(decode_json_wire_text(response.content), object_pairs_hook=_unique_object)
+    except (ValueError, RecursionError):
+        raise RehearsalError(f"{path}: invalid JSON probe response.") from None
+    if not isinstance(body, dict):
+        raise RehearsalError(f"{path}: expected a JSON object.")
+    return body
+
+
+def preflight(client, key):
+    """Check local ingress and simulation configuration using GET requests only."""
+    if not key:
+        raise RehearsalError("Set WEDGE_API_KEY to the local server's configured key.")
+    if _get_probe(client, "/health") != {"status": "online"}:
+        raise RehearsalError("/health: unexpected liveness response.")
+    if _get_probe(client, "/ready") != {"status": "ready"}:
+        raise RehearsalError("/ready: unexpected readiness response.")
+    modes = _get_probe(client, "/capabilities", {"X-Wedge-Key": key})
+    if (set(modes) != {"mt5", "solana"}
+            or modes["mt5"] not in ("simulated", "live_enabled", "live_unavailable")
+            or modes["solana"] not in ("simulated", "quote_only")):
+        raise RehearsalError("/capabilities: unexpected adapter modes.")
+    return {"status": "passed" if modes == {"mt5": "simulated", "solana": "simulated"} else "failed",
+            "health": "online", "readiness": "ready", "capabilities": modes}
+
+
 def rehearse(client, key, cases=_CASES):
     """Validate and simulate alerts; return verified intent or rejection."""
     if not key:
@@ -277,6 +313,8 @@ def _in_process_client():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, help="Local server port (default: 8000).")
+    parser.add_argument("--preflight", action="store_true",
+                        help="Check liveness, readiness and simulated adapter modes without sending an alert.")
     parser.add_argument("--in-process", action="store_true",
                         help="Exercise the local ASGI app without a server or API key.")
     parser.add_argument("--alert-file", help="Raw JSON alert to validate and simulate.")
@@ -285,6 +323,9 @@ def main(argv=None):
     parser.add_argument("--capture-alert-file", help="Archived raw alert to capture as a simulated acknowledgement.")
     parser.add_argument("--output-file", help="New UTF-8 acknowledgement file (capture mode only).")
     args = parser.parse_args(argv)
+    if args.preflight and any(value is not None for value in (
+            args.alert_file, args.expect_file, args.suite_file, args.capture_alert_file, args.output_file)):
+        parser.error("--preflight cannot be combined with alert, suite or capture fixtures")
     if args.capture_alert_file:
         if not args.in_process or not args.output_file:
             parser.error("--capture-alert-file requires --in-process and --output-file")
@@ -302,6 +343,18 @@ def main(argv=None):
     if args.suite_file and args.alert_file:
         parser.error("--suite-file cannot be combined with --alert-file or --expect-file")
     try:
+        if args.preflight:
+            if args.in_process:
+                with _in_process_client() as (client, key):
+                    report = preflight(client, key)
+                report["transport"] = "in_process"
+            else:
+                with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=5.0,
+                                  follow_redirects=False, trust_env=False) as client:
+                    report = preflight(client, os.getenv("WEDGE_API_KEY", ""))
+                report["transport"] = "local_http"
+            print(json.dumps(report, indent=2))
+            return 0 if report["status"] == "passed" else 1
         if args.capture_alert_file:
             payload = _read_fixture(args.capture_alert_file, "Alert")
             with _in_process_client() as (client, key):
