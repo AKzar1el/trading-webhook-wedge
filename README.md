@@ -113,6 +113,14 @@ python relay_rehearsal.py
 
 Use `--port 8001` if your local server listens on another port. The client sends two sample alerts (MT5 and Solana) to `/webhook/validate` and `/webhook/simulate` only. It checks the echoed correlation ID, simulated status, platform, and normalized intent, including the lossless MT5 magic number and Solana basis points. A successful run prints the verified sample acknowledgements as JSON and exits 0; a failed check exits 1 with a redacted diagnostic. It never follows redirects, uses environment proxies, sends the key to a remote host, or calls `/webhook`. Run it against your own local Wedge instance. It does not test broker or quote-provider connectivity, actual order submission, or production relay routing.
 
+For a zero-server rehearsal after installing the dependencies, run:
+
+```bash
+python relay_rehearsal.py --in-process
+```
+
+This runs the actual local ASGI app through its validation and simulation routes, with a disposable in-memory key and execution/notification settings disabled for the rehearsal. It opens no HTTP socket, needs no configured API key, and adds `"transport": "in_process"` to the JSON report. Use it for offline development or CI, including custom fixtures and suites. It cannot be combined with `--port`. To test the separately running server or relay HTTP transport, use the normal loopback mode instead.
+
 To regression-test your own relay alert, save its original JSON body in `alert.json` and the independently expected normalized intent in `expected.json`. For example, `alert.json`:
 
 ```json
@@ -153,6 +161,8 @@ When maintaining several alert templates, save their raw alert and expectation f
 
 ```bash
 python relay_rehearsal.py --suite-file fixtures/suite.json
+# Or run without starting a server:
+python relay_rehearsal.py --in-process --suite-file fixtures/suite.json
 ```
 
 Each expectation uses the same normalized-intent or HTTP 422 issue format documented above. A suite contains 1 to 32 cases, with unique non-secret names (1 to 64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit). Fixture paths must be relative to the manifest's directory and resolve to files within it. The manifest and each fixture are limited to 16 KiB. All fixtures are loaded and checked before any requests; invalid configuration exits 1 with a redacted diagnostic.

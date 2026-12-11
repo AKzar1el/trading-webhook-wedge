@@ -7,6 +7,7 @@ import os
 import re
 import sys
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -233,14 +234,43 @@ def rehearse_suite(client, key, cases):
             "failed": failed, "alerts": results}
 
 
+@contextmanager
+def _in_process_client():
+    """Use the actual ASGI ingress with disposable credentials and no network."""
+    from secrets import token_urlsafe
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+
+    key = token_urlsafe(32)
+    # This standalone CLI must never inherit execution or notification settings.
+    with patch.dict(os.environ, {
+        "WEDGE_API_KEY": key, "WEDGE_ENABLE_LIVE_MT5": "0",
+        "WEDGE_ENABLE_SOLANA_QUOTES": "0", "DISCORD_WEBHOOK_URL": "",
+        "TELEGRAM_BOT_TOKEN": "", "TELEGRAM_CHAT_ID": "",
+    }):
+        import app as webhook
+
+        # Also isolate an app already imported by the caller (e.g. unit tests).
+        with patch.multiple(webhook, API_KEY=key, DISCORD_WEBHOOK_URL="",
+                            TELEGRAM_BOT_TOKEN="", TELEGRAM_CHAT_ID=""):
+            with TestClient(webhook.app, follow_redirects=False) as client:
+                yield client, key
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=8000, help="Local server port (default: 8000).")
+    parser.add_argument("--port", type=int, help="Local server port (default: 8000).")
+    parser.add_argument("--in-process", action="store_true",
+                        help="Exercise the local ASGI app without a server or API key.")
     parser.add_argument("--alert-file", help="Raw JSON alert to validate and simulate.")
     parser.add_argument("--expect-file", help="JSON expected normalized intent or HTTP 422 issues.")
     parser.add_argument("--suite-file", help="JSON manifest of named alert/expectation file pairs.")
     args = parser.parse_args(argv)
-    if not 1 <= args.port <= 65535:
+    if args.in_process and args.port is not None:
+        parser.error("--in-process cannot be combined with --port")
+    port = args.port if args.port is not None else 8000
+    if not 1 <= port <= 65535:
         parser.error("--port must be between 1 and 65535")
     if bool(args.alert_file) != bool(args.expect_file):
         parser.error("--alert-file and --expect-file must be supplied together")
@@ -249,11 +279,17 @@ def main(argv=None):
     try:
         cases = (load_suite(args.suite_file) if args.suite_file else
                  (load_custom_case(args.alert_file, args.expect_file),) if args.alert_file else _CASES)
-        with httpx.Client(base_url=f"http://127.0.0.1:{args.port}", timeout=5.0,
-                          follow_redirects=False, trust_env=False) as client:
-            key = os.getenv("WEDGE_API_KEY", "")
-            report = (rehearse_suite(client, key, cases) if args.suite_file else
-                      {"status": "passed", "alerts": rehearse(client, key, cases)})
+        if args.in_process:
+            with _in_process_client() as (client, key):
+                report = (rehearse_suite(client, key, cases) if args.suite_file else
+                          {"status": "passed", "alerts": rehearse(client, key, cases)})
+            report["transport"] = "in_process"
+        else:
+            with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=5.0,
+                              follow_redirects=False, trust_env=False) as client:
+                key = os.getenv("WEDGE_API_KEY", "")
+                report = (rehearse_suite(client, key, cases) if args.suite_file else
+                          {"status": "passed", "alerts": rehearse(client, key, cases)})
     except RehearsalError as exc:
         print(f"Rehearsal failed: {exc}", file=sys.stderr)
         return 1

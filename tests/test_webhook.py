@@ -333,6 +333,35 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(results[1]["details"]["slippage_bps"], 113)
         self.assertNotEqual(results[0]["request_id"], results[1]["request_id"])
 
+    def test_relay_rehearsal_in_process_uses_disposable_configuration(self):
+        from relay_rehearsal import main
+
+        original_key = webhook.API_KEY
+        with patch.dict(os.environ, {
+            "WEDGE_API_KEY": "", "WEDGE_ENABLE_LIVE_MT5": "1",
+            "WEDGE_ENABLE_SOLANA_QUOTES": "1",
+        }), patch.object(webhook, "DISCORD_WEBHOOK_URL", "https://example.invalid/notification"), \
+                patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana, \
+                patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            self.assertEqual(main(["--in-process"]), 0)
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(report["status"], "passed")
+            self.assertEqual(report["transport"], "in_process")
+            self.assertEqual([a["platform"] for a in report["alerts"]], ["MT5", "Solana"])
+            self.assertEqual(webhook.API_KEY, original_key)
+            self.assertEqual(webhook.DISCORD_WEBHOOK_URL, "https://example.invalid/notification")
+            self.assertEqual(os.environ["WEDGE_API_KEY"], "")
+            self.assertEqual(os.environ["WEDGE_ENABLE_LIVE_MT5"], "1")
+            self.assertEqual(os.environ["WEDGE_ENABLE_SOLANA_QUOTES"], "1")
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+        self.notification.assert_not_awaited()
+
+        with patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit) as exc:
+            main(["--in-process", "--port", "8000"])
+        self.assertEqual(exc.exception.code, 2)
+
     def test_relay_rehearsal_stops_on_bad_response_without_leaking_body(self):
         from relay_rehearsal import RehearsalError, rehearse
 
@@ -534,7 +563,22 @@ class WebhookTests(unittest.TestCase):
                 mt5.assert_not_called()
                 solana.assert_not_awaited()
             self.notification.assert_not_awaited()
+            # The same suite must work without the loopback HTTP client.
+            with patch.dict(os.environ, {"WEDGE_API_KEY": ""}), \
+                    patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                self.assertEqual(main(["--in-process", "--suite-file", str(suite)]), 1)
+                offline = json.loads(stdout.getvalue())
+                self.assertEqual(offline["transport"], "in_process")
+                self.assertEqual((offline["passed"], offline["failed"]), (3, 1))
+                self.assertEqual([a["status"] for a in offline["alerts"]],
+                                 ["simulated", "failed", "rejected", "simulated"])
+            self.notification.assert_not_awaited()
             suite.write_text(json.dumps([manifest[0], manifest[2], manifest[3]]), encoding="utf-8")
+            with patch.dict(os.environ, {"WEDGE_API_KEY": ""}), \
+                    patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                self.assertEqual(main(["--in-process", "--suite-file", str(suite)]), 0)
+                offline = json.loads(stdout.getvalue())
+                self.assertEqual((offline["passed"], offline["failed"]), (3, 0))
             with patch.dict(os.environ, {"WEDGE_API_KEY": self.headers["X-Wedge-Key"]}), \
                     patch("relay_rehearsal.httpx.Client", return_value=self.client), \
                     patch("sys.stdout", new_callable=io.StringIO) as stdout:
