@@ -177,6 +177,18 @@ Each expectation uses the same normalized-intent or HTTP 422 issue format docume
 
 The JSON report includes the overall `status`, counts of `passed` and `failed` cases, and the named `alerts` in manifest order. A verified rejection counts as a pass. Failed checks identify the case and redacted reason, and subsequent cases still run. Exit 0 means every case matched its expectation; exit 1 means at least one failed. The suite cannot be combined with the single-fixture options. Like the individual rehearsal, it sends only local validation and simulation requests, never dispatches an order, contacts a quote provider or sends a notification. Keep keys and sensitive payloads out of committed fixtures.
 
+### Capture a simulated acknowledgement from an archived alert
+
+If you kept the original raw alert but did not save its simulated response, create a standalone acknowledgement using the local ASGI app and no server or API key:
+
+```bash
+python relay_rehearsal.py --in-process --capture-alert-file alert.json --output-file simulation.json
+```
+
+The command sends the original alert bytes (up to 16 KiB) through validation and simulation only, checks both response correlation IDs, and writes the actual simulated acknowledgement as UTF-8 JSON without a BOM. The output must be a new file; existing files, including the input alert, are never overwritten. Exit 0 means the file was created; invalid alerts or file errors exit 1 with a redacted diagnostic.
+
+Use the resulting file directly with `reconciliation_report.py ack.json --simulation-file simulation.json` for MT5 partial or unknown outcomes, or `quote_report.py quote.json simulation.json` for saved Solana quotes. This is a new simulation of archived intent using the current code, not a reconstruction of a historical response, proof of execution, or permission to retry. Unlike a rehearsal with an independent expectation, capture mode does not verify that the normalized intent matches your intended outcome. It never calls a live adapter or quote provider and cannot be combined with the suite or expectation options.
+
 ### Correlate relay requests with acknowledgements
 
 A trusted relay can attach an optional `X-Wedge-Request-ID` header to `/webhook/validate`, `/webhook/simulate`, or `/webhook`. The bridge echoes the same ID in the response header on handled successes and errors after authentication, including simulated acknowledgements, quote-only results and MT5 reconciliation responses. This lets a relay associate a response with its own alert record without changing the JSON payload or response envelope.

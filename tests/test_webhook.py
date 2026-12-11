@@ -587,6 +587,81 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual((report["status"], report["passed"], report["failed"]),
                                  ("passed", 3, 0))
 
+    def test_capture_simulation_is_directly_consumable_by_saved_ack_reports(self):
+        from relay_rehearsal import main
+
+        alerts = (
+            (b'{"engine":"mt5","symbol":" EURUSD ","action":"buy","volume":1,'
+             b'"magic_number":9223372036854775807}', "MT5"),
+            (b'{"engine":"solana","symbol":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",'
+             b'"action":"buy","volume":100000000,"slippage":1.139}', "Solana"),
+        )
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+            "WEDGE_API_KEY": "", "WEDGE_ENABLE_LIVE_MT5": "1",
+            "WEDGE_ENABLE_SOLANA_QUOTES": "1",
+        }), patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana:
+            for raw, platform in alerts:
+                with self.subTest(platform=platform):
+                    alert = Path(directory) / "alert.json"
+                    target = Path(directory) / (platform + ".json")
+                    alert.write_bytes(raw)
+                    self.assertEqual(main(["--in-process", "--capture-alert-file", str(alert),
+                                           "--output-file", str(target)]), 0)
+                    captured = target.read_bytes()
+                    body = json.loads(captured)
+                    self.assertEqual(set(body), {"status", "platform", "details"})
+                    self.assertEqual((body["status"], body["platform"]), ("simulated", platform))
+                    self.assertEqual(alert.read_bytes(), raw)
+                    if platform == "MT5":
+                        saved = {"status": "execution_unknown", "platform": "MT5", "details": {
+                            "symbol": "EURUSD", "action": "buy", "requested_volume": 1,
+                            "magic_number": "9223372036854775807", "message": "Review records.",
+                        }}
+                        report = report_from_bytes(json.dumps(saved).encode(), captured)
+                        self.assertTrue(report["reconciliation_required"])
+                    else:
+                        saved = {"status": "quote_only", "platform": "Solana", "details": {
+                            "status": "quote_only", "info": "Synthetic fixture",
+                            "quote": {"inputMint": solana_executor.WSOL_MINT,
+                                      "outputMint": SOLANA_PAYLOAD["symbol"],
+                                      "inAmount": "100000000", "outAmount": "10000",
+                                      "otherAmountThreshold": "9887", "swapMode": "ExactIn",
+                                      "slippageBps": 113},
+                        }}
+                        report = quote_report_from_bytes(json.dumps(saved).encode(), captured)
+                    self.assertEqual(report["context_comparison"]["status"], "matched")
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+        self.notification.assert_not_awaited()
+
+    def test_capture_simulation_fails_closed_without_overwriting_files(self):
+        from relay_rehearsal import main
+
+        with tempfile.TemporaryDirectory() as directory:
+            alert = Path(directory) / "alert.json"
+            target = Path(directory) / "simulation.json"
+            args = ["--in-process", "--capture-alert-file", str(alert), "--output-file", str(target)]
+            alert.write_bytes(b'{"engine":"mt5","engine":"private-value"}')
+            with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                self.assertEqual(main(args), 1)
+                self.assertNotIn("private-value", stderr.getvalue())
+            self.assertFalse(target.exists())
+            alert.write_text(json.dumps(MT5_PAYLOAD), encoding="utf-8")
+            target.write_bytes(b"existing file")
+            with patch("sys.stderr", new_callable=io.StringIO):
+                self.assertEqual(main(args), 1)
+            self.assertEqual(target.read_bytes(), b"existing file")
+            with patch("sys.stderr", new_callable=io.StringIO):
+                self.assertEqual(main(args[:-1] + [str(alert)]), 1)
+            self.assertEqual(json.loads(alert.read_bytes()), MT5_PAYLOAD)
+            for invalid in (args[1:], args[:-2], args + ["--suite-file", "suite.json"],
+                            ["--in-process", "--output-file", str(target)]):
+                with self.subTest(args=invalid), patch("sys.stderr", new_callable=io.StringIO), \
+                        self.assertRaises(SystemExit) as exc:
+                    main(invalid)
+                self.assertEqual(exc.exception.code, 2)
+
     def test_checked_in_relay_rehearsal_suite(self):
         from relay_rehearsal import main
 

@@ -217,6 +217,22 @@ def rehearse(client, key, cases=_CASES):
     return results
 
 
+def capture_simulation(client, key, payload):
+    """Capture the actual simulated acknowledgement for an archived alert."""
+    headers = {"X-Wedge-Key": key, "X-Wedge-Request-ID": f"capture-{uuid4().hex}",
+               "Content-Type": "application/json"}
+    validation = _post(client, "/webhook/validate", payload, headers, "capture")
+    platform = {"mt5": "MT5", "solana": "Solana"}.get(validation.get("engine"))
+    if platform is None or validation != {"status": "valid", "engine": platform.lower()}:
+        raise RehearsalError("Capture: unexpected validation acknowledgement.")
+    ack = _post(client, "/webhook/simulate", payload, headers, "capture")
+    if (set(ack) != {"status", "platform", "details"} or ack["status"] != "simulated"
+            or ack["platform"] != platform or not isinstance(ack["details"], dict)
+            or ack["details"].get("mock") is not True):
+        raise RehearsalError("Capture: unexpected simulation acknowledgement.")
+    return ack
+
+
 def rehearse_suite(client, key, cases):
     """Return all named outcomes, even when an individual case fails."""
     if not key:
@@ -266,7 +282,16 @@ def main(argv=None):
     parser.add_argument("--alert-file", help="Raw JSON alert to validate and simulate.")
     parser.add_argument("--expect-file", help="JSON expected normalized intent or HTTP 422 issues.")
     parser.add_argument("--suite-file", help="JSON manifest of named alert/expectation file pairs.")
+    parser.add_argument("--capture-alert-file", help="Archived raw alert to capture as a simulated acknowledgement.")
+    parser.add_argument("--output-file", help="New UTF-8 acknowledgement file (capture mode only).")
     args = parser.parse_args(argv)
+    if args.capture_alert_file:
+        if not args.in_process or not args.output_file:
+            parser.error("--capture-alert-file requires --in-process and --output-file")
+        if args.alert_file or args.expect_file or args.suite_file:
+            parser.error("--capture-alert-file cannot be combined with rehearsal fixtures")
+    elif args.output_file:
+        parser.error("--output-file requires --capture-alert-file")
     if args.in_process and args.port is not None:
         parser.error("--in-process cannot be combined with --port")
     port = args.port if args.port is not None else 8000
@@ -277,6 +302,17 @@ def main(argv=None):
     if args.suite_file and args.alert_file:
         parser.error("--suite-file cannot be combined with --alert-file or --expect-file")
     try:
+        if args.capture_alert_file:
+            payload = _read_fixture(args.capture_alert_file, "Alert")
+            with _in_process_client() as (client, key):
+                ack = capture_simulation(client, key, payload)
+            try:
+                encoded = (json.dumps(ack, indent=2, allow_nan=False) + "\n").encode("utf-8")
+                with Path(args.output_file).open("xb") as file:
+                    file.write(encoded)
+            except (OSError, ValueError):
+                raise RehearsalError("Cannot create new acknowledgement file.") from None
+            return 0
         cases = (load_suite(args.suite_file) if args.suite_file else
                  (load_custom_case(args.alert_file, args.expect_file),) if args.alert_file else _CASES)
         if args.in_process:
