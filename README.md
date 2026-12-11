@@ -202,6 +202,26 @@ The command uses the same offline ingress and report validators as the two-step 
 A matching report is not evidence that the acknowledgement is authentic or that a trade took place. It compares current simulation semantics with saved fields only; reconcile uncertain MT5 outcomes with terminal or broker records before any retry.
 
 
+
+### Reconcile multiple archived alert pairs offline
+
+For an incident review or relay archive with several records, keep the original alerts and saved acknowledgements together in a private directory. Create a manifest such as `archive/manifest.json`:
+
+```json
+[
+  {"name":"mt5-case","alert":"mt5-alert.json","ack":"mt5-ack.json"},
+  {"name":"solana-case","alert":"solana-alert.json","ack":"solana-quote.json"}
+]
+```
+
+```bash
+python archive_report.py --manifest archive/manifest.json
+```
+
+The report contains counts of `matched`, `mismatched` and `invalid` pairs, and the named cases in manifest order. Each valid case contains the same report as the single-pair command, including mismatched field names and MT5 reconciliation guidance. An invalid pair gets a redacted diagnostic; later cases still run. Exit 0 means every pair matched; exit 2 means at least one mismatch and no invalid pairs; exit 1 means at least one invalid pair or an invalid manifest. A match does not authenticate an acknowledgement, establish execution, or permit a retry.
+
+Use 1 to 32 cases, with unique non-secret names (1 to 64 ASCII letters, digits, dots, underscores or hyphens, beginning with a letter or digit). The manifest is limited to 16 KiB; alert and acknowledgement size limits remain unchanged. Both paths must be relative to and resolve inside the manifest's directory. Invalid manifest structure is rejected before processing; missing or invalid individual files are reported per case. The command never changes input files, calls execution adapters or makes external requests. Keep the report private: valid cases contain selected saved intent and quote or partial-fill fields.
+
 ### Correlate relay requests with acknowledgements
 
 A trusted relay can attach an optional `X-Wedge-Request-ID` header to `/webhook/validate`, `/webhook/simulate`, or `/webhook`. The bridge echoes the same ID in the response header on handled successes and errors after authentication, including simulated acknowledgements, quote-only results and MT5 reconciliation responses. This lets a relay associate a response with its own alert record without changing the JSON payload or response envelope.

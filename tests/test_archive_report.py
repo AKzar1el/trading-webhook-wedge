@@ -103,3 +103,79 @@ class ArchiveReportTests(unittest.TestCase):
                 self.assertEqual((code, output), (1, ""))
                 self.assertIn("Archive report failed:", error)
                 self.assertNotIn("private", error)
+
+
+    def run_batch(self, entries, manifest=None):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cases = []
+            for name, alert, saved in entries:
+                (root / f"{name}.alert.json").write_bytes(alert)
+                raw = saved if isinstance(saved, bytes) else json.dumps(saved).encode()
+                (root / f"{name}.ack.json").write_bytes(raw)
+                cases.append({"name": name, "alert": f"{name}.alert.json",
+                              "ack": f"{name}.ack.json"})
+            path = root / "batch.json"
+            path.write_text(json.dumps(cases if manifest is None else manifest), encoding="utf-8")
+            before = {p.name: p.read_bytes() for p in root.iterdir()}
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1",
+                                         "WEDGE_ENABLE_SOLANA_QUOTES": "1"}), \
+                    patch.object(webhook, "execute_mt5_order") as mt5, \
+                    patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana, \
+                    patch.object(httpx.HTTPTransport, "handle_request",
+                                 side_effect=AssertionError("network prohibited")) as sync_http, \
+                    patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                                 side_effect=AssertionError("network prohibited")) as async_http, \
+                    redirect_stdout(stdout), redirect_stderr(stderr):
+                code = main(["--manifest", str(path)])
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            sync_http.assert_not_called()
+            async_http.assert_not_called()
+            self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
+            return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_batch_continues_after_mismatch_and_invalid_record(self):
+        code, output, error = self.run_batch([
+            ("match", MT5_ALERT, mt5_ack()),
+            ("mismatch", SOLANA_ALERT.replace(b"1.139", b"1.129"), quote_ack()),
+            ("broken", MT5_ALERT, b"private-invalid-ack"),
+            ("last", SOLANA_ALERT, quote_ack()),
+        ])
+        self.assertEqual(code, 1)
+        self.assertNotIn("Archive report failed:", error)
+        report = json.loads(output)
+        self.assertEqual(report["counts"], {"matched": 2, "mismatched": 1, "invalid": 1})
+        self.assertEqual(report["status"], "invalid")
+        self.assertEqual([case["name"] for case in report["cases"]],
+                         ["match", "mismatch", "broken", "last"])
+        self.assertEqual(report["cases"][1]["report"]["context_comparison"]["mismatched_fields"],
+                         ["slippage_bps"])
+        self.assertTrue(report["cases"][0]["report"]["reconciliation_required"])
+        self.assertNotIn("private", output)
+
+    def test_batch_exit_codes(self):
+        for alert, expected_code, status in (
+            (MT5_ALERT, 0, "matched"),
+            (MT5_ALERT.replace(b'"volume":1', b'"volume":2'), 2, "mismatched"),
+        ):
+            with self.subTest(status=status):
+                code, output, error = self.run_batch([("sample", alert, mt5_ack())])
+                self.assertEqual((code, error), (expected_code, ""))
+                self.assertEqual(json.loads(output)["status"], status)
+
+    def test_batch_manifest_structure_and_path_containment(self):
+        entries = [("good", MT5_ALERT, mt5_ack())]
+        duplicate = {"name": "same", "alert": "good.alert.json", "ack": "good.ack.json"}
+        for manifest in ([], [duplicate, duplicate], [{"name": "bad/name", "alert": "a", "ack": "b"}]):
+            with self.subTest(manifest=manifest):
+                code, output, error = self.run_batch(entries, manifest)
+                self.assertEqual((code, output), (1, ""))
+                self.assertIn("Archive report failed:", error)
+        manifest = [{"name": "escape", "alert": "../private.json", "ack": "good.ack.json"},
+                    {"name": "good", "alert": "good.alert.json", "ack": "good.ack.json"}]
+        code, output, error = self.run_batch(entries, manifest)
+        self.assertEqual((code, error), (1, ""))
+        self.assertEqual(json.loads(output)["counts"], {"matched": 1, "mismatched": 0, "invalid": 1})
+        self.assertNotIn("private.json", output)

@@ -1,4 +1,4 @@
-"""Compare a saved acknowledgement directly with an archived raw alert, offline."""
+"""Compare saved acknowledgements directly with archived raw alerts, offline."""
 
 import argparse
 import json
@@ -7,7 +7,11 @@ from pathlib import Path
 
 import quote_report
 import reconciliation_report
-from relay_rehearsal import RehearsalError, _in_process_client, _read_fixture, capture_simulation
+from json_limits import decode_json_wire_text
+from relay_rehearsal import (
+    RehearsalError, _CASE_NAME, _MAX_SUITE_CASES, _in_process_client,
+    _read_fixture, _suite_fixture, _unique_object, capture_simulation,
+)
 
 
 def report_from_alert(ack_file, alert_file):
@@ -33,21 +37,77 @@ def report_from_alert(ack_file, alert_file):
     return report
 
 
+def _error_message(exc):
+    if isinstance(exc, (RehearsalError, reconciliation_report.ReportError,
+                        quote_report.QuoteReportError)):
+        return str(exc)
+    return "Cannot read or interpret acknowledgement file."
+
+
+def report_from_manifest(manifest_file):
+    """Reconcile a bounded set of saved pairs without losing later outcomes."""
+    try:
+        path = Path(manifest_file).resolve(strict=True)
+        if not path.is_file():
+            raise ValueError
+        entries = json.loads(decode_json_wire_text(_read_fixture(path, "Manifest")),
+                             object_pairs_hook=_unique_object)
+    except (OSError, ValueError, RuntimeError):
+        raise RehearsalError("Manifest must be a readable, unambiguous UTF-8 JSON file (up to 16 KiB).") from None
+    if not isinstance(entries, list) or not 1 <= len(entries) <= _MAX_SUITE_CASES:
+        raise RehearsalError(f"Manifest must contain 1 to {_MAX_SUITE_CASES} cases.")
+    names = set()
+    for index, entry in enumerate(entries, 1):
+        if (not isinstance(entry, dict) or set(entry) != {"name", "alert", "ack"}
+                or not isinstance(entry["name"], str)
+                or not _CASE_NAME.fullmatch(entry["name"])):
+            raise RehearsalError(f"Manifest case {index}: expected name, alert and ack.")
+        if entry["name"] in names:
+            raise RehearsalError(f"Manifest case {index}: duplicate case name.")
+        names.add(entry["name"])
+
+    counts = {"matched": 0, "mismatched": 0, "invalid": 0}
+    cases = []
+    for entry in entries:
+        case = {"name": entry["name"]}
+        try:
+            ack = _suite_fixture(path.parent, entry["ack"])
+            alert = _suite_fixture(path.parent, entry["alert"])
+            report = report_from_alert(ack, alert)
+            status = report["context_comparison"]["status"]
+            case["report"] = report
+        except (OSError, ValueError, RehearsalError) as exc:
+            status = "invalid"
+            case["error"] = _error_message(exc)
+        counts[status] += 1
+        cases.append({**case, "status": status})
+    status = "invalid" if counts["invalid"] else "mismatched" if counts["mismatched"] else "matched"
+    return {"status": status, "counts": counts, "cases": cases}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("ack_file", help="Saved MT5 partial/unknown or Solana quote-only acknowledgement.")
-    parser.add_argument("alert_file", help="Original raw webhook alert (up to 16 KiB).")
+    parser.add_argument("ack_file", nargs="?", help="Saved MT5 partial/unknown or Solana quote-only acknowledgement.")
+    parser.add_argument("alert_file", nargs="?", help="Original raw webhook alert (up to 16 KiB).")
+    parser.add_argument("--manifest", help="JSON manifest of named archived alert and acknowledgement pairs.")
     args = parser.parse_args(argv)
+    if args.manifest is not None:
+        if args.ack_file is not None or args.alert_file is not None:
+            parser.error("--manifest cannot be combined with individual files")
+    elif args.ack_file is None or args.alert_file is None:
+        parser.error("provide both ack_file and alert_file, or --manifest")
     try:
-        report = report_from_alert(args.ack_file, args.alert_file)
+        if args.manifest is not None:
+            report = report_from_manifest(args.manifest)
+            status = report["status"]
+        else:
+            report = report_from_alert(args.ack_file, args.alert_file)
+            status = report["context_comparison"]["status"]
     except (OSError, ValueError, RehearsalError) as exc:
-        message = (str(exc) if isinstance(exc, (RehearsalError, reconciliation_report.ReportError,
-                                               quote_report.QuoteReportError))
-                   else "Cannot read or interpret acknowledgement file.")
-        print(f"Archive report failed: {message}", file=sys.stderr)
+        print(f"Archive report failed: {_error_message(exc)}", file=sys.stderr)
         return 1
     print(json.dumps(report, indent=2, allow_nan=False))
-    return 2 if report["context_comparison"]["status"] == "mismatched" else 0
+    return {"matched": 0, "mismatched": 2, "invalid": 1}[status]
 
 
 if __name__ == "__main__":
