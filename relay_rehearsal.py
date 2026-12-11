@@ -321,6 +321,23 @@ def inspect_batch(client, key, alert_files):
             "failed": counts["failed"], "alerts": results}
 
 
+def compare_alerts(client, key, alert_files):
+    """Compare two valid alerts using the current normalized simulation intent."""
+    report = inspect_batch(client, key, alert_files)
+    report["mismatched_fields"] = None
+    if report["status"] != "passed":
+        return report
+    before, after = report["alerts"]
+    if before["platform"] != after["platform"]:
+        mismatches = ["platform"]
+    else:
+        mismatches = sorted(field for field, value in before["details"].items()
+                            if value != after["details"][field])
+    report["status"] = "mismatched" if mismatches else "matched"
+    report["mismatched_fields"] = mismatches
+    return report
+
+
 def rehearse_suite(client, key, cases):
     """Return all named outcomes, even when an individual case fails."""
     if not key:
@@ -374,13 +391,21 @@ def main(argv=None):
     parser.add_argument("--suite-file", help="JSON manifest of named alert/expectation file pairs.")
     parser.add_argument("--inspect-alert-file", action="append",
                         help="Preview raw alert intent or rejection (in-process only; repeat for a batch).")
+    parser.add_argument("--compare-alert-files", nargs=2, metavar=("BEFORE", "AFTER"),
+                        help="Compare normalized intent for two raw alerts (in-process only).")
     parser.add_argument("--capture-alert-file", help="Archived raw alert to capture as a simulated acknowledgement.")
     parser.add_argument("--output-file", help="New UTF-8 acknowledgement file (capture mode only).")
     args = parser.parse_args(argv)
     if args.preflight and any(value is not None for value in (
             args.alert_file, args.expect_file, args.suite_file, args.capture_alert_file,
-            args.inspect_alert_file, args.output_file)):
-        parser.error("--preflight cannot be combined with alert, suite, inspection or capture fixtures")
+            args.inspect_alert_file, args.compare_alert_files, args.output_file)):
+        parser.error("--preflight cannot be combined with alert, suite, inspection, comparison or capture fixtures")
+    if args.compare_alert_files is not None:
+        if not args.in_process:
+            parser.error("--compare-alert-files requires --in-process")
+        if any(value is not None for value in (args.alert_file, args.expect_file,
+                args.suite_file, args.inspect_alert_file, args.capture_alert_file, args.output_file)):
+            parser.error("--compare-alert-files cannot be combined with other alert operations")
     if args.inspect_alert_file is not None:
         if len(args.inspect_alert_file) > _MAX_SUITE_CASES:
             parser.error(f"--inspect-alert-file accepts at most {_MAX_SUITE_CASES} files")
@@ -418,6 +443,12 @@ def main(argv=None):
                 report["transport"] = "local_http"
             print(json.dumps(report, indent=2))
             return 0 if report["status"] == "passed" else 1
+        if args.compare_alert_files is not None:
+            with _in_process_client() as (client, key):
+                report = compare_alerts(client, key, args.compare_alert_files)
+            report["transport"] = "in_process"
+            print(json.dumps(report, indent=2, allow_nan=False))
+            return {"matched": 0, "mismatched": 2, "needs_review": 1}[report["status"]]
         if args.inspect_alert_file is not None:
             if len(args.inspect_alert_file) == 1:
                 payload = _read_fixture(args.inspect_alert_file[0], "Alert")

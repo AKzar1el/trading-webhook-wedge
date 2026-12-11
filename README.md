@@ -149,6 +149,14 @@ python relay_rehearsal.py --in-process --inspect-alert-file alert-a.json --inspe
 
 Batch output lists each result by its one-based argument index, without printing file paths, and counts `simulated`, `rejected` and `failed` alerts. It continues after a rejected or unreadable file and exits 1 with `status: needs_review` if any file needs attention; otherwise it exits 0 with `status: passed`. Each file retains the original byte limit. A single file keeps its original output format. This is offline inspection, not proof of an independently expected result or execution readiness.
 
+To compare an old and revised relay template without creating expectation or acknowledgement files, run:
+
+```bash
+python relay_rehearsal.py --in-process --compare-alert-files before.json after.json
+```
+
+The report includes both inspection outcomes (index 1 is before, index 2 is after) and `mismatched_fields`. Exit 0 means both alerts normalize to the same simulated intent (`matched`); exit 2 means intent differs (`mismatched`), listing changed fields or `platform` if the engines differ. Exit 1 means at least one alert was rejected or unreadable (`needs_review`), so no comparison is made and `mismatched_fields` is null. Both files are read unchanged. This compares current normalized intent, not historical execution, quote accuracy, or independently expected behavior; it never sends a live webhook. Keep the report private.
+
 To regression-test your own relay alert, save its original JSON body in `alert.json` and the independently expected normalized intent in `expected.json`. For example, `alert.json`:
 
 ```json
