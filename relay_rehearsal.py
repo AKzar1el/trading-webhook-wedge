@@ -160,13 +160,13 @@ def load_suite(suite_file):
     return cases
 
 
-def _post(client, path, payload, headers, engine, expected_status=200):
+def _post_result(client, path, payload, headers, engine, expected_statuses):
     stage = f"{engine} {path}"
     try:
         response = client.post(path, content=payload, headers=headers, follow_redirects=False)
     except (httpx.HTTPError, ValueError, UnicodeError):
         raise RehearsalError(f"{stage}: request failed; check the local server and key.") from None
-    if response.status_code != expected_status:
+    if response.status_code not in expected_statuses:
         raise RehearsalError(f"{stage}: unexpected HTTP {response.status_code}.")
     if response.headers.get_list("X-Wedge-Request-ID") != [headers["X-Wedge-Request-ID"]]:
         raise RehearsalError(f"{stage}: missing or mismatched correlation ID.")
@@ -176,6 +176,11 @@ def _post(client, path, payload, headers, engine, expected_status=200):
         raise RehearsalError(f"{stage}: invalid JSON acknowledgement.") from None
     if not isinstance(body, dict):
         raise RehearsalError(f"{stage}: expected a JSON object.")
+    return response.status_code, body
+
+
+def _post(client, path, payload, headers, engine, expected_status=200):
+    _, body = _post_result(client, path, payload, headers, engine, (expected_status,))
     return body
 
 
@@ -269,6 +274,37 @@ def capture_simulation(client, key, payload):
     return ack
 
 
+def inspect_alert(client, key, payload):
+    """Preview one raw alert using the local simulation route, without expectations."""
+    headers = {"X-Wedge-Key": key, "X-Wedge-Request-ID": f"inspect-{uuid4().hex}",
+               "Content-Type": "application/json"}
+    status, body = _post_result(client, "/webhook/simulate", payload, headers,
+                                "inspect", (200, 400, 422))
+    if status == 422:
+        if set(body) != {"detail"}:
+            raise RehearsalError("Inspect: unexpected validation response.")
+        _issue_keys(body["detail"], response=True)
+        return {"status": "rejected", "http_status": status,
+                "issues": [{"loc": issue["loc"], "type": issue["type"]}
+                           for issue in body["detail"]]}
+    if status == 400:
+        if set(body) != {"detail"} or not isinstance(body["detail"], str):
+            raise RehearsalError("Inspect: unexpected invalid-body response.")
+        return {"status": "rejected", "http_status": status,
+                "error": body["detail"]}
+    platform = body.get("platform")
+    template = next((fields for _, name, fields in _CASES if name == platform), None)
+    details = body.get("details")
+    if (set(body) != {"status", "platform", "details"} or body["status"] != "simulated"
+            or template is None or not isinstance(details, dict)
+            or details.get("mock") is not True
+            or any(type(details.get(field)) is not type(sample)
+                   for field, sample in template.items())):
+        raise RehearsalError("Inspect: unexpected simulation acknowledgement.")
+    return {"status": "simulated", "http_status": status, "platform": platform,
+            "details": {field: details[field] for field in template}}
+
+
 def rehearse_suite(client, key, cases):
     """Return all named outcomes, even when an individual case fails."""
     if not key:
@@ -320,12 +356,20 @@ def main(argv=None):
     parser.add_argument("--alert-file", help="Raw JSON alert to validate and simulate.")
     parser.add_argument("--expect-file", help="JSON expected normalized intent or HTTP 422 issues.")
     parser.add_argument("--suite-file", help="JSON manifest of named alert/expectation file pairs.")
+    parser.add_argument("--inspect-alert-file", help="Preview raw alert intent or rejection (in-process only).")
     parser.add_argument("--capture-alert-file", help="Archived raw alert to capture as a simulated acknowledgement.")
     parser.add_argument("--output-file", help="New UTF-8 acknowledgement file (capture mode only).")
     args = parser.parse_args(argv)
     if args.preflight and any(value is not None for value in (
-            args.alert_file, args.expect_file, args.suite_file, args.capture_alert_file, args.output_file)):
-        parser.error("--preflight cannot be combined with alert, suite or capture fixtures")
+            args.alert_file, args.expect_file, args.suite_file, args.capture_alert_file,
+            args.inspect_alert_file, args.output_file)):
+        parser.error("--preflight cannot be combined with alert, suite, inspection or capture fixtures")
+    if args.inspect_alert_file is not None:
+        if not args.in_process:
+            parser.error("--inspect-alert-file requires --in-process")
+        if any(value is not None for value in (args.alert_file, args.expect_file,
+                args.suite_file, args.capture_alert_file, args.output_file)):
+            parser.error("--inspect-alert-file cannot be combined with rehearsal or capture fixtures")
     if args.capture_alert_file:
         if not args.in_process or not args.output_file:
             parser.error("--capture-alert-file requires --in-process and --output-file")
@@ -355,6 +399,13 @@ def main(argv=None):
                 report["transport"] = "local_http"
             print(json.dumps(report, indent=2))
             return 0 if report["status"] == "passed" else 1
+        if args.inspect_alert_file is not None:
+            payload = _read_fixture(args.inspect_alert_file, "Alert")
+            with _in_process_client() as (client, key):
+                report = inspect_alert(client, key, payload)
+            report["transport"] = "in_process"
+            print(json.dumps(report, indent=2, allow_nan=False))
+            return 0 if report["status"] == "simulated" else 1
         if args.capture_alert_file:
             payload = _read_fixture(args.capture_alert_file, "Alert")
             with _in_process_client() as (client, key):

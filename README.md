@@ -133,6 +133,14 @@ python relay_rehearsal.py --in-process
 
 This runs the actual local ASGI app through its validation and simulation routes, with a disposable in-memory key and execution/notification settings disabled for the rehearsal. It opens no HTTP socket, needs no configured API key, and adds `"transport": "in_process"` to the JSON report. Use it for offline development or CI, including custom fixtures and suites. It cannot be combined with `--port`. To test the separately running server or relay HTTP transport, use the normal loopback mode instead.
 
+To inspect a new alert before writing an independent expectation, run the local, read-only inspector:
+
+```bash
+python relay_rehearsal.py --in-process --inspect-alert-file alert.json
+```
+
+A valid alert prints `status: simulated`, HTTP status 200, the platform and normalized intent fields (excluding the informational comment), and exits 0. A payload rejected by ingress prints `status: rejected` and its HTTP status, with stable issue locations and codes for HTTP 422 or the invalid-body diagnostic for HTTP 400, and exits 1. An unreadable, empty or oversized file also exits 1 with a redacted diagnostic. This inspects the original bytes with current simulation semantics, not an independently verified expectation, a quote, or a fill. It requires no server, key, network or output file; it never sends an ordinary webhook or changes the alert. Keep the output private, and use an independently derived expectation for subsequent regression tests.
+
 To regression-test your own relay alert, save its original JSON body in `alert.json` and the independently expected normalized intent in `expected.json`. For example, `alert.json`:
 
 ```json

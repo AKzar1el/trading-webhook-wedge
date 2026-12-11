@@ -1,0 +1,102 @@
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import app as webhook
+import httpx
+import fastapi.testclient  # Load optional dependency before capturing CLI stderr.
+from relay_rehearsal import main
+
+
+class RelayInspectionTests(unittest.TestCase):
+    def inspect(self, payload):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            alert = root / "alert.json"
+            alert.write_bytes(payload)
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1",
+                                         "WEDGE_ENABLE_SOLANA_QUOTES": "1",
+                                         "WEDGE_API_KEY": "private-key"}), \
+                    patch.object(webhook, "execute_mt5_order") as mt5, \
+                    patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana, \
+                    patch.object(httpx.HTTPTransport, "handle_request",
+                                 side_effect=AssertionError("network prohibited")) as sync_http, \
+                    patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                                 side_effect=AssertionError("network prohibited")) as async_http, \
+                    redirect_stdout(stdout), redirect_stderr(stderr):
+                code = main(["--in-process", "--inspect-alert-file", str(alert)])
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            sync_http.assert_not_called()
+            async_http.assert_not_called()
+            self.assertEqual(alert.read_bytes(), payload)
+            self.assertEqual(list(root.iterdir()), [alert])
+            self.assertNotIn("private-key", stdout.getvalue() + stderr.getvalue())
+            return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_normalized_intent_without_expectation_or_output_file(self):
+        for name, payload, expected in (
+            ("MT5", b'{"engine":"mt5","symbol":" EURUSD ","action":"sell","volume":1,'
+                    b'"magic_number":9223372036854775807}',
+             {"mock": True, "symbol": "EURUSD", "action": "sell", "volume": 1.0,
+              "magic_number": "9223372036854775807"}),
+            ("Solana", b'{"engine":"solana","symbol":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",'
+                       b'"action":"buy","volume":100000000,"slippage":1.139}',
+             {"mock": True, "input_mint": "So11111111111111111111111111111111111111112",
+              "output_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+              "amount": 100000000, "slippage_bps": 113}),
+        ):
+            with self.subTest(platform=name):
+                code, output, error = self.inspect(payload)
+                self.assertEqual((code, error), (0, ""))
+                self.assertEqual(json.loads(output), {
+                    "status": "simulated", "http_status": 200, "platform": name,
+                    "details": expected, "transport": "in_process",
+                })
+
+    def test_payload_rejections_are_structured_and_redacted(self):
+        for payload, expected in (
+            (b'{"engine":"mt5","private-field":1,"private-field":2}',
+             [{"loc": ["body"], "type": "duplicate_json_key"}]),
+            (b'{"engine":"mt5","symbol":"EURUSD","action":"buy","volume":1,"private-field":1}',
+             [{"loc": ["body"], "type": "extra_forbidden"}]),
+        ):
+            with self.subTest(payload=payload):
+                code, output, error = self.inspect(payload)
+                self.assertEqual((code, error), (1, ""))
+                self.assertEqual(json.loads(output), {
+                    "status": "rejected", "http_status": 422, "issues": expected,
+                    "transport": "in_process",
+                })
+                self.assertNotIn("private-field", output)
+        code, output, error = self.inspect(b"\xff")
+        self.assertEqual((code, error), (1, ""))
+        report = json.loads(output)
+        self.assertEqual((report["status"], report["http_status"]), ("rejected", 400))
+        self.assertTrue(report["error"])
+
+    def test_file_bounds_and_option_conflicts(self):
+        for payload in (b"", b" " * 16385):
+            code, output, error = self.inspect(payload)
+            self.assertEqual((code, output), (1, ""))
+            self.assertIn("Alert file must contain", error)
+        for args in (
+            ["--inspect-alert-file", "alert.json"],
+            ["--in-process", "--inspect-alert-file", "alert.json", "--port", "8000"],
+            ["--in-process", "--inspect-alert-file", "alert.json", "--preflight"],
+            ["--in-process", "--inspect-alert-file", "alert.json", "--suite-file", "suite.json"],
+            ["--in-process", "--inspect-alert-file", "alert.json", "--output-file", "out.json"],
+            ["--in-process", "--inspect-alert-file", "alert.json", "--alert-file", "other.json"],
+            ["--in-process", "--inspect-alert-file", "alert.json", "--capture-alert-file", "other.json"],
+        ):
+            with self.subTest(args=args), patch("relay_rehearsal._in_process_client") as client, \
+                    redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                main(args)
+            self.assertEqual(exc.exception.code, 2)
+            client.assert_not_called()
