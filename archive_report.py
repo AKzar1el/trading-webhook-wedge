@@ -91,21 +91,31 @@ def report_from_manifest(manifest_file):
 
     counts = {"matched": 0, "mismatched": 0, "invalid": 0}
     cases = []
+    review_queue = []
     for entry in entries:
         case = {"name": entry["name"]}
+        reasons = []
         try:
             ack = _suite_fixture(path.parent, entry["ack"])
             alert = _suite_fixture(path.parent, entry["alert"])
             report = report_from_alert(ack, alert)
             status = report["context_comparison"]["status"]
             case["report"] = report
+            if report.get("reconciliation_required") is True:
+                reasons.append("mt5_reconciliation_required")
+            if status == "mismatched":
+                reasons.append("intent_mismatch")
         except (OSError, ValueError, RehearsalError) as exc:
             status = "invalid"
             case["error"] = _error_message(exc)
+            reasons.append("invalid_pair")
         counts[status] += 1
         cases.append({**case, "status": status})
+        if reasons:
+            review_queue.append({"name": entry["name"], "reasons": reasons})
     status = "invalid" if counts["invalid"] else "mismatched" if counts["mismatched"] else "matched"
-    return {"status": status, "counts": counts, "cases": cases}
+    return {"status": status, "counts": counts, "review_queue": review_queue,
+            "cases": cases}
 
 
 def main(argv=None):

@@ -231,6 +231,33 @@ class ArchiveReportTests(unittest.TestCase):
         self.assertTrue(report["cases"][1]["report"]["reconciliation_required"])
         self.assertNotIn("private", output)
 
+    def test_batch_review_queue_keeps_comparison_and_reconciliation_separate(self):
+        code, output, error = self.run_batch([
+            ("simulated", MT5_ALERT, simulated_ack("MT5")),
+            ("unknown", MT5_ALERT, mt5_ack()),
+            ("partial", MT5_ALERT, mt5_ack("partially_executed")),
+            ("quote", SOLANA_ALERT, quote_ack()),
+        ])
+        self.assertEqual((code, error), (0, ""))
+        report = json.loads(output)
+        self.assertEqual(report["status"], "matched")
+        self.assertEqual(report["review_queue"], [
+            {"name": "unknown", "reasons": ["mt5_reconciliation_required"]},
+            {"name": "partial", "reasons": ["mt5_reconciliation_required"]},
+        ])
+        code, output, error = self.run_batch([
+            ("different", MT5_ALERT.replace(b'"volume":1', b'"volume":2'), mt5_ack()),
+            ("broken", MT5_ALERT, b"private-invalid-ack"),
+            ("last", SOLANA_ALERT.replace(b"1.139", b"1.129"), quote_ack()),
+        ])
+        self.assertEqual((code, error), (1, ""))
+        self.assertEqual(json.loads(output)["review_queue"], [
+            {"name": "different", "reasons": ["mt5_reconciliation_required", "intent_mismatch"]},
+            {"name": "broken", "reasons": ["invalid_pair"]},
+            {"name": "last", "reasons": ["intent_mismatch"]},
+        ])
+        self.assertNotIn("private", output)
+
     def test_batch_exit_codes(self):
         for alert, expected_code, status in (
             (MT5_ALERT, 0, "matched"),
