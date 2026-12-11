@@ -2559,6 +2559,7 @@ class WebhookTests(unittest.TestCase):
         )
         with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1"}), patch.object(mt5_executor, "MT5_AVAILABLE", True), patch.object(mt5_executor, "mt5", terminal, create=True):
             response = self.client.post("/webhook", json=MT5_PAYLOAD, headers=self.headers)
+            simulation = self.client.post("/webhook/simulate", json=MT5_PAYLOAD, headers=self.headers)
         self.assertEqual(response.status_code, 200, response.text)
         result = response.json()
         self.assertEqual(result["status"], "partially_executed")
@@ -2569,7 +2570,9 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(result["details"]["action"], "buy")
         self.assertEqual(result["details"]["magic_number"], "123456")
         self.assertIs(result["details"]["partial"], True)
-        report = report_from_bytes(response.content)
+        self.assertEqual(simulation.status_code, 200, simulation.text)
+        report = report_from_bytes(response.content, simulation.content)
+        self.assertEqual(report["context_comparison"], {"status": "matched", "mismatched_fields": []})
         self.assertEqual(report["reported_fill"], {"ticket": "456", "volume": 0.04, "price": 1.1})
         self.assertEqual(report["requested_volume"], 0.1)
         self.assertTrue(report["reconciliation_required"])

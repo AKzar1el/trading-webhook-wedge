@@ -204,6 +204,14 @@ The report includes the request context, `reconciliation_required: true`, and, f
 
 The command accepts only the two reconciliation acknowledgement shapes, as unambiguous UTF-8 JSON up to 64 KiB. Exit 0 means the record was parsed, not that reconciliation succeeded; exit 1 means the input could not be read or was invalid or unsupported. It does not interpret missing acknowledgements, other statuses or HTTP errors. No credentials, adapter imports, requests, order placement or notification configuration are needed.
 
+To check whether the saved acknowledgement describes the same normalized intent as a rehearsed alert, save the original alert's MT5 response body from `/webhook/simulate` as `simulation.json` and compare the two files:
+
+```bash
+python reconciliation_report.py ack.json --simulation-file simulation.json
+```
+
+Both files are read locally; the comparison itself never calls an endpoint. The report adds `context_comparison` with status `matched` or `mismatched` and a list of differing fields (symbol, action, requested volume and magic number). Exit 2 indicates valid files with mismatching context; exit 1 indicates an unreadable or invalid file. Exit 0 with matching context confirms only that the four reported fields agree, not that the records describe the same order, that execution occurred, or that a retry is safe. Continue to reconcile with original alert timestamps and terminal or broker records.
+
 The generated OpenAPI contract at `/openapi.json` (interactive documentation at `/docs`) describes webhook authentication, ingress errors and adapter failures. The request schema includes example payloads for both engines. Use examples only in a simulation-only environment; the examples do not override the server's execution settings. Its HTTP 200 acknowledgement schema describes six typed variants, identified by `status` and `platform`: two simulated variants, Solana quote-only, and MT5 full, partial and unknown outcomes. HTTP 200 is an acknowledgement, not necessarily a confirmed execution: inspect the response `status`, especially `partially_executed` and `execution_unknown`, before deciding whether to submit another order.
 
 The quote-only schema describes the validated input and output mints, decimal-string raw amounts, exact-input swap mode and slippage while retaining additional provider metadata. MT5 partial and unknown variants expose the original request context for reconciliation; an unknown outcome has no confirmed fill or ticket. Existing JSON responses are unchanged. The MT5 ticket remains an unsigned 64-bit JSON integer, so clients that use JavaScript numbers should use a lossless parser for large tickets. The typed schemas document existing responses without introducing response validation after an order might have been submitted.

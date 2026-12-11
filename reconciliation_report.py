@@ -10,7 +10,8 @@ from json_limits import decode_json_wire_text, exceeds_json_depth, exceeds_json_
 
 
 MAX_BYTES = 64 * 1024
-_CONTEXT = {"symbol", "action", "requested_volume", "magic_number"}
+_CONTEXT_FIELDS = ("symbol", "action", "requested_volume", "magic_number")
+_CONTEXT = set(_CONTEXT_FIELDS)
 _PARTIAL = {"ticket", "volume", "price", "comment", "retcode", "partial"}
 
 
@@ -38,8 +39,7 @@ def _valid_magic(value):
             is not None and int(value) <= 2**63 - 1)
 
 
-def report_from_bytes(raw):
-    """Extract reported evidence, never determine whether an order actually executed."""
+def _read_acknowledgement(raw):
     if not 0 < len(raw) <= MAX_BYTES:
         raise ReportError("Acknowledgement must contain 1 to 65536 bytes.")
     try:
@@ -49,15 +49,10 @@ def report_from_bytes(raw):
         body = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
     except (ValueError, RecursionError):
         raise ReportError("Acknowledgement must contain unambiguous UTF-8 JSON.") from None
+    return body
 
-    if (not isinstance(body, dict) or set(body) != {"status", "platform", "details"}
-            or body["platform"] != "MT5" or body["status"] not in
-            ("partially_executed", "execution_unknown") or not isinstance(body["details"], dict)):
-        raise ReportError("Expected an MT5 partial or unknown acknowledgement.")
-    status, details = body["status"], body["details"]
-    partial = status == "partially_executed"
-    if set(details) != _CONTEXT | (_PARTIAL if partial else {"message"}):
-        raise ReportError("Unexpected reconciliation detail fields.")
+
+def _validate_context(details):
     symbol = details["symbol"]
     if (not isinstance(symbol, str) or not symbol.strip() or symbol != symbol.strip()
             or details["action"] not in ("buy", "sell")
@@ -69,9 +64,40 @@ def report_from_bytes(raw):
     except UnicodeError:
         raise ReportError("Invalid reconciliation context.") from None
 
+
+def _simulation_context(raw):
+    body = _read_acknowledgement(raw)
+    if (not isinstance(body, dict) or set(body) != {"status", "platform", "details"}
+            or body["platform"] != "MT5" or body["status"] != "simulated"
+            or not isinstance(body["details"], dict)):
+        raise ReportError("Expected an MT5 simulated acknowledgement for comparison.")
+    details = body["details"]
+    if (set(details) != {"mock", "symbol", "action", "volume", "magic_number", "comment"}
+            or details["mock"] is not True or not isinstance(details["comment"], str)):
+        raise ReportError("Invalid simulated acknowledgement details.")
+    context = {"symbol": details["symbol"], "action": details["action"],
+               "requested_volume": details["volume"], "magic_number": details["magic_number"]}
+    _validate_context(context)
+    return context
+
+
+def report_from_bytes(raw, simulation_raw=None):
+    """Extract and optionally compare reported intent, never verify execution."""
+    body = _read_acknowledgement(raw)
+
+    if (not isinstance(body, dict) or set(body) != {"status", "platform", "details"}
+            or body["platform"] != "MT5" or body["status"] not in
+            ("partially_executed", "execution_unknown") or not isinstance(body["details"], dict)):
+        raise ReportError("Expected an MT5 partial or unknown acknowledgement.")
+    status, details = body["status"], body["details"]
+    partial = status == "partially_executed"
+    if set(details) != _CONTEXT | (_PARTIAL if partial else {"message"}):
+        raise ReportError("Unexpected reconciliation detail fields.")
+    _validate_context(details)
+
     result = {"source": "saved_acknowledgement_unverified", "status": status,
               "platform": "MT5", "reconciliation_required": True,
-              "symbol": symbol, "action": details["action"],
+              "symbol": details["symbol"], "action": details["action"],
               "requested_volume": details["requested_volume"],
               "magic_number": details["magic_number"]}
     if partial:
@@ -87,6 +113,13 @@ def report_from_bytes(raw):
                                    "price": details["price"]}
     elif not isinstance(details["message"], str):
         raise ReportError("Invalid unknown acknowledgement message.")
+    if simulation_raw is not None:
+        simulation = _simulation_context(simulation_raw)
+        mismatches = [field for field in _CONTEXT_FIELDS if result[field] != simulation[field]]
+        result["context_comparison"] = {
+            "status": "mismatched" if mismatches else "matched",
+            "mismatched_fields": mismatches,
+        }
     result["next_step"] = ("Compare the original alert time and recorded context with terminal or broker "
                            "records. This report does not verify execution or authorize retry.")
     return result
@@ -95,17 +128,22 @@ def report_from_bytes(raw):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ack_file", help="Saved HTTP 200 acknowledgement JSON body.")
+    parser.add_argument("--simulation-file", help="Saved MT5 simulated acknowledgement JSON body.")
     args = parser.parse_args(argv)
     try:
         with Path(args.ack_file).open("rb") as file:
             raw = file.read(MAX_BYTES + 1)
-        report = report_from_bytes(raw)
+        simulation_raw = None
+        if args.simulation_file is not None:
+            with Path(args.simulation_file).open("rb") as file:
+                simulation_raw = file.read(MAX_BYTES + 1)
+        report = report_from_bytes(raw, simulation_raw)
     except (OSError, ValueError) as exc:
         message = str(exc) if isinstance(exc, ReportError) else "Cannot read acknowledgement file."
         print(f"Reconciliation report failed: {message}", file=sys.stderr)
         return 1
     print(json.dumps(report, indent=2, allow_nan=False))
-    return 0
+    return 2 if report.get("context_comparison", {}).get("status") == "mismatched" else 0
 
 
 if __name__ == "__main__":

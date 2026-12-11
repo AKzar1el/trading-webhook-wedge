@@ -25,6 +25,13 @@ def encode(body):
     return json.dumps(body).encode("utf-8")
 
 
+def simulated_acknowledgement():
+    return {"status": "simulated", "platform": "MT5", "details": {
+        "mock": True, "symbol": "EURUSD", "action": "buy", "volume": 1.0,
+        "magic_number": str(2**63 - 1), "comment": "private simulation comment",
+    }}
+
+
 class ReconciliationReportTests(unittest.TestCase):
     def test_partial_report_preserves_identifiers(self):
         report = report_from_bytes(encode(acknowledgement("partially_executed")))
@@ -80,5 +87,68 @@ class ReconciliationReportTests(unittest.TestCase):
             output, error = io.StringIO(), io.StringIO()
             with redirect_stdout(output), redirect_stderr(error):
                 self.assertEqual(main([str(path)]), 1)
+            self.assertEqual(output.getvalue(), "")
+            self.assertNotIn("private-invalid-value", error.getvalue())
+
+    def test_compare_simulation_context_matches_both_reconciliation_outcomes(self):
+        for status in ("execution_unknown", "partially_executed"):
+            with self.subTest(status=status):
+                report = report_from_bytes(
+                    encode(acknowledgement(status)), encode(simulated_acknowledgement()))
+                self.assertEqual(report["context_comparison"], {
+                    "status": "matched", "mismatched_fields": [],
+                })
+                self.assertTrue(report["reconciliation_required"])
+                self.assertNotIn("private simulation comment", json.dumps(report))
+
+    def test_comparison_lists_all_mismatched_context_fields(self):
+        simulation = simulated_acknowledgement()
+        simulation["details"].update(symbol="GBPUSD", action="sell", volume=0.5,
+                                     magic_number="0")
+        report = report_from_bytes(encode(acknowledgement()), encode(simulation))
+        self.assertEqual(report["context_comparison"], {
+            "status": "mismatched",
+            "mismatched_fields": ["symbol", "action", "requested_volume", "magic_number"],
+        })
+        self.assertNotIn("GBPUSD", json.dumps(report))
+        self.assertTrue(report["reconciliation_required"])
+
+    def test_compare_rejects_non_simulated_or_invalid_context(self):
+        for field, value in (("mock", False), ("volume", True), ("volume", 0),
+                             ("symbol", ""), ("magic_number", 42),
+                             ("magic_number", str(2**63)), ("action", "close")):
+            with self.subTest(field=field, value=value):
+                simulation = simulated_acknowledgement()
+                simulation["details"][field] = value
+                with self.assertRaises(ReportError):
+                    report_from_bytes(encode(acknowledgement()), encode(simulation))
+        for field, value in (("status", "success"), ("platform", "Solana")):
+            simulation = simulated_acknowledgement()
+            simulation[field] = value
+            with self.assertRaises(ReportError):
+                report_from_bytes(encode(acknowledgement()), encode(simulation))
+        for raw in (b'', b'{"status":"a","status":"b"}', b' ' * 65537):
+            with self.assertRaises(ReportError):
+                report_from_bytes(encode(acknowledgement()), raw)
+
+    def test_cli_comparison_exit_codes_and_redacted_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ack = Path(directory) / "ack.json"
+            simulation = Path(directory) / "simulation.json"
+            ack.write_bytes(encode(acknowledgement()))
+            body = simulated_acknowledgement()
+            for expected, expected_status in ((0, "matched"), (2, "mismatched")):
+                simulation.write_bytes(encode(body))
+                output, error = io.StringIO(), io.StringIO()
+                with redirect_stdout(output), redirect_stderr(error):
+                    self.assertEqual(main([str(ack), "--simulation-file", str(simulation)]), expected)
+                self.assertEqual(json.loads(output.getvalue())["context_comparison"]["status"],
+                                 expected_status)
+                self.assertEqual(error.getvalue(), "")
+                body["details"]["symbol"] = "GBPUSD"
+            simulation.write_bytes(b'private-invalid-value')
+            output, error = io.StringIO(), io.StringIO()
+            with redirect_stdout(output), redirect_stderr(error):
+                self.assertEqual(main([str(ack), "--simulation-file", str(simulation)]), 1)
             self.assertEqual(output.getvalue(), "")
             self.assertNotIn("private-invalid-value", error.getvalue())
