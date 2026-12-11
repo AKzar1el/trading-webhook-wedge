@@ -80,7 +80,8 @@ def _validate_quote_depth(quote):
         pending.extend((child, depth + 1) for child in children if isinstance(child, (dict, list)))
 
 
-def _validate_quote(quote, input_mint, output_mint, amount, slippage_bps):
+def validate_quote(quote, input_mint, output_mint, amount, slippage_bps):
+    """Validate a quote against expected intent without network or execution."""
     # HTTP success alone does not establish that a quote matches this request.
     if (
         not isinstance(quote, dict)
@@ -251,7 +252,7 @@ async def execute_solana_swap(token_address: str, action: str, amount: float, sl
         }),
         timeout=QUOTE_TIMEOUT_SECONDS,
     )
-    _validate_quote(quote_data, input_mint, output_mint, amount, slippage_bps)
+    validate_quote(quote_data, input_mint, output_mint, amount, slippage_bps)
 
     return {
         "quote": quote_data,

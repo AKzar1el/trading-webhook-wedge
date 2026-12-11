@@ -216,6 +216,16 @@ The generated OpenAPI contract at `/openapi.json` (interactive documentation at 
 
 The quote-only schema describes the validated input and output mints, decimal-string raw amounts, exact-input swap mode and slippage while retaining additional provider metadata. MT5 partial and unknown variants expose the original request context for reconciliation; an unknown outcome has no confirmed fill or ticket. Existing JSON responses are unchanged. The MT5 ticket remains an unsigned 64-bit JSON integer, so clients that use JavaScript numbers should use a lossless parser for large tickets. The typed schemas document existing responses without introducing response validation after an order might have been submitted.
 
+**Compare a saved Solana quote with its simulation offline**
+
+Save the JSON response body of a Solana `/webhook/simulate` request as `simulation.json` and an already captured `quote_only` acknowledgement as `quote.json`. To inspect both without requesting another quote:
+
+```bash
+python quote_report.py quote.json simulation.json
+```
+
+The report checks both acknowledgement shapes and the quote's internal exact-input and minimum-output constraints, then compares input mint, output mint, raw input amount and slippage basis points. It retains quoted and minimum output amounts as decimal strings (including full unsigned 64-bit values), omits provider metadata and free-text comments, and identifies the source as unverified. Exit 0 means matching reported intent, exit 2 means valid but differing intent (with differing field names), and exit 1 means invalid or unreadable input. Quote files are limited to 2 MiB and simulation files to 64 KiB, both unambiguous UTF-8 JSON. This command uses only local files: it does not fetch a quote, call a webhook, use a wallet or establish authenticity, liquidity, current pricing, or execution. It does not authorize any transaction.
+
 HTTP 422 validation responses use a `detail` array of issues, each with a `loc` path (field names or numeric positions), a `msg` message and a `type` error code. This contract covers malformed JSON, invalid payloads and duplicate JSON members. Validation errors identify known fields but do not echo submitted values or unknown field names. Multiple unknown fields produce one body-level `extra_forbidden` error.
 
 Webhook authentication is checked before reading the request body. Missing, invalid or repeated keys return HTTP 403 (HTTP 503 if authentication is not configured), even for malformed, oversized or stalled uploads. Authenticated webhook POST bodies are limited to 16 KiB (16,384 bytes). Larger requests return HTTP 413 before JSON parsing or adapter dispatch. The limit counts actual bytes received, including streamed requests without a Content-Length header. The entire body must arrive within ten seconds of the application starting to read it; slow or stalled uploads return HTTP 408 before dispatch. This deadline does not limit order execution or notification delivery. Configure equivalent request-size and timeout limits at the reverse proxy for defense in depth.

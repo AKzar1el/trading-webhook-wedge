@@ -20,6 +20,7 @@ import mt5_executor
 import solana_executor
 from http_framing import HTTPBodyTooLarge, InvalidHTTPFraming, declared_body_length
 from reconciliation_report import report_from_bytes
+from quote_report import report_from_bytes as quote_report_from_bytes
 
 
 MT5_PAYLOAD = {"engine": "mt5", "symbol": "EURUSD", "action": "buy", "volume": 0.1}
@@ -1927,6 +1928,12 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["status"], "quote_only")
         self.assertEqual(response.json()["details"]["quote"], quotes[0])
+        simulation = self.client.post("/webhook/simulate", json=SOLANA_PAYLOAD, headers=self.headers)
+        self.assertEqual(simulation.status_code, 200)
+        report = quote_report_from_bytes(response.content, simulation.content)
+        self.assertEqual(report["context_comparison"]["status"], "matched")
+        self.assertEqual(report["quoted_out_amount"], "123")
+        self.assertNotIn("provider metadata", json.dumps(report))
         acknowledgement = webhook.WebhookAcknowledgement.model_validate(response.json(), strict=True)
         self.assertEqual(acknowledgement.model_dump(), response.json())
         self.assertEqual(response.headers["cache-control"], "no-store")
