@@ -131,6 +131,14 @@ python relay_rehearsal.py --alert-file alert.json --expect-file expected.json
 
 For Solana, the expected `platform` is `Solana` and `details` contains `mock`, `input_mint`, `output_mint`, `amount` (raw integer units), and `slippage_bps` (whole basis points). Both files must be nonempty and at most 16 KiB; the expectation is UTF-8 JSON with no duplicate keys. Supply both options together. The original alert bytes are sent unchanged to both safe endpoints, preserving exact decimals, large integer identifiers, and duplicate-key validation. A mismatch fails with exit 1 and identifies the mismatched intent fields without printing their values. Keep API keys and other secrets out of both files. This is a local, simulation-only regression check, not a quote, fill, or execution guarantee.
 
+To rehearse a relay's handling of invalid alerts, use the same command with an expectation containing `issues` instead of `platform` and `details`. For example, save an alert with duplicate JSON members in `alert.json` and the following in `expected.json`:
+
+```json
+{"issues":[{"loc":["body"],"type":"duplicate_json_key"}]}
+```
+
+Both safe endpoints must return HTTP 422 with the expected issue locations and error codes, including the number of occurrences, and echo the request ID. The client ignores issue order and human-readable message wording. A successful rehearsal reports `status: rejected`, `http_status: 422`, and the issue count for that alert within an overall `status: passed` report. An unexpected acceptance, different error, missing correlation ID, or mismatched issues exits 1 without printing the response body. This mode tests payload-validation errors only, not authentication, transport, or provider failures.
+
 ### Correlate relay requests with acknowledgements
 
 A trusted relay can attach an optional `X-Wedge-Request-ID` header to `/webhook/validate`, `/webhook/simulate`, or `/webhook`. The bridge echoes the same ID in the response header on handled successes and errors after authentication, including simulated acknowledgements, quote-only results and MT5 reconciliation responses. This lets a relay associate a response with its own alert record without changing the JSON payload or response envelope.

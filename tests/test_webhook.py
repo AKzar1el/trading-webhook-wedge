@@ -430,6 +430,9 @@ class WebhookTests(unittest.TestCase):
             for content in (
                 '{"platform":"MT5","details":{"secret":"sensitive"}}',
                 '{"platform":"MT5","platform":"MT5","details":{}}',
+                '{"issues":[]}',
+                '{"issues":[{"loc":["body",true],"type":"invalid"}]}',
+                '{"issues":[{"loc":["body"],"type":"invalid","msg":"sensitive"}]}',
                 ' ' * (16 * 1024 + 1),
             ):
                 expected.write_text(content, encoding="utf-8")
@@ -438,6 +441,90 @@ class WebhookTests(unittest.TestCase):
                     self.assertEqual(main(["--alert-file", str(alert), "--expect-file", str(expected)]), 1)
                     self.assertNotIn("sensitive", stderr.getvalue())
                     client.assert_not_called()
+
+    def test_relay_rehearsal_cli_verifies_expected_rejections_without_dispatch(self):
+        from relay_rehearsal import main
+
+        cases = (
+            (json.dumps(MT5_PAYLOAD)[:-1] + ',"action":"sell"}', ["body"], "duplicate_json_key"),
+            (json.dumps(SOLANA_PAYLOAD).replace("100000000", "100000000.00000000001"),
+             ["body", "volume"], "solana_raw_amount"),
+            ('{"engine":', ["body", 10], "json_invalid"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            alert = Path(directory) / "alert.json"
+            expected = Path(directory) / "expected.json"
+            argv = ["--alert-file", str(alert), "--expect-file", str(expected)]
+            with patch.dict(os.environ, {
+                "WEDGE_API_KEY": self.headers["X-Wedge-Key"],
+                "WEDGE_ENABLE_LIVE_MT5": "1", "WEDGE_ENABLE_SOLANA_QUOTES": "1",
+            }), patch.object(webhook, "execute_mt5_order") as mt5, \
+                    patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana, \
+                    patch("relay_rehearsal.httpx.Client", return_value=self.client):
+                for payload, loc, code in cases:
+                    with self.subTest(code=code):
+                        alert.write_text(payload, encoding="utf-8")
+                        expected.write_text(json.dumps({"issues": [{"loc": loc, "type": code}]}),
+                                            encoding="utf-8")
+                        with patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                            self.assertEqual(main(argv), 0)
+                            result = json.loads(stdout.getvalue())["alerts"][0]
+                            self.assertEqual(result["status"], "rejected")
+                            self.assertEqual(result["http_status"], 422)
+                            self.assertEqual(result["issue_count"], 1)
+                            self.assertNotIn("detail", result)
+                mt5.assert_not_called()
+                solana.assert_not_awaited()
+            self.notification.assert_not_awaited()
+
+    def test_relay_rehearsal_rejection_contract_rejects_mismatches(self):
+        from collections import Counter
+        from relay_rehearsal import RejectedAlert, RehearsalError, rehearse
+
+        case = RejectedAlert(b'{"engine":', Counter({(("body", 10), "json_invalid"): 1}))
+        issue = {"loc": ["body", 10], "type": "json_invalid", "msg": "sensitive"}
+        valid = {"detail": [issue]}
+        for status, body, echo in (
+            (200, valid, True), (403, valid, True), (422, valid, False),
+            (422, {"detail": [{**issue, "loc": ["body", "volume"]}]}, True),
+            (422, {"detail": [{**issue, "type": "other"}]}, True),
+            (422, {"detail": [issue, issue]}, True),
+            (422, {"detail": [{**issue, "loc": ["body", True]}]}, True),
+            (422, {"detail": [{**issue, "input": "sensitive"}]}, True),
+        ):
+            requests = []
+
+            def handler(request):
+                requests.append(request.url.path)
+                self.assertEqual(request.content, case.payload)
+                first = len(requests) == 1
+                headers = {"X-Wedge-Request-ID": request.headers["X-Wedge-Request-ID"]} if first or echo else {}
+                return httpx.Response(422 if first else status, json=valid if first else body, headers=headers)
+
+            with self.subTest(status=status, body=body, echo=echo), httpx.Client(
+                base_url="http://127.0.0.1:8000", transport=httpx.MockTransport(handler),
+            ) as client:
+                with self.assertRaises(RehearsalError) as error:
+                    rehearse(client, "unit-test-only", (case,))
+                self.assertNotIn("sensitive", str(error.exception))
+                self.assertEqual(requests, ["/webhook/validate", "/webhook/simulate"])
+
+    def test_relay_rehearsal_matches_multiple_issues_independent_of_order(self):
+        from relay_rehearsal import load_custom_case, rehearse
+
+        with tempfile.TemporaryDirectory() as directory:
+            alert = Path(directory) / "alert.json"
+            expected = Path(directory) / "expected.json"
+            alert.write_text('{"engine":"mt5"}', encoding="utf-8")
+            expected.write_text(json.dumps({"issues": [
+                {"loc": ["body", field], "type": "missing"}
+                for field in ("volume", "action", "symbol")
+            ]}), encoding="utf-8")
+            result = rehearse(self.client, self.headers["X-Wedge-Key"],
+                              (load_custom_case(alert, expected),))
+            self.assertEqual(result[0]["status"], "rejected")
+            self.assertEqual(result[0]["issue_count"], 3)
+        self.notification.assert_not_awaited()
 
     def test_simulation_exposes_exact_adapter_intent(self):
         headers = {**self.headers, "Content-Type": "application/json"}

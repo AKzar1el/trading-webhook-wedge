@@ -5,6 +5,8 @@ import json
 import math
 import os
 import sys
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
@@ -37,6 +39,29 @@ _CASES = (
 _MAX_FIXTURE_BYTES = 16 * 1024
 
 
+@dataclass(frozen=True)
+class RejectedAlert:
+    payload: bytes
+    issues: Counter
+
+
+def _issue_keys(issues, *, response=False):
+    """Compare stable validation locations and codes, not message wording."""
+    fields = {"loc", "type", "msg"} if response else {"loc", "type"}
+    if not isinstance(issues, list) or not issues:
+        raise RehearsalError("Expected a nonempty validation issue list.")
+    keys = []
+    for issue in issues:
+        if (not isinstance(issue, dict) or set(issue) != fields
+                or not isinstance(issue["loc"], list) or not issue["loc"]
+                or any(type(part) not in (str, int) for part in issue["loc"])
+                or not isinstance(issue["type"], str) or not issue["type"]
+                or (response and not isinstance(issue["msg"], str))):
+            raise RehearsalError("Invalid validation issue shape.")
+        keys.append((tuple(issue["loc"]), issue["type"]))
+    return Counter(keys)
+
+
 def _read_fixture(path, label):
     try:
         with Path(path).open("rb") as file:
@@ -56,15 +81,17 @@ def _unique_object(pairs):
 
 
 def load_custom_case(alert_file, expect_file):
-    """Keep the original alert bytes and validate the user's expected intent."""
+    """Keep original alert bytes and validate expected intent or rejection."""
     payload = _read_fixture(alert_file, "Alert")
     try:
         expected = json.loads(decode_json_wire_text(_read_fixture(expect_file, "Expectation")),
                               object_pairs_hook=_unique_object)
     except (ValueError, RecursionError):
         raise RehearsalError("Expectation file must contain unambiguous UTF-8 JSON.") from None
+    if isinstance(expected, dict) and set(expected) == {"issues"}:
+        return RejectedAlert(payload, _issue_keys(expected["issues"]))
     if not isinstance(expected, dict) or set(expected) != {"platform", "details"}:
-        raise RehearsalError("Expectation must contain platform and details.")
+        raise RehearsalError("Expectation must contain platform and details, or issues for HTTP 422.")
     platform, details = expected["platform"], expected["details"]
     template = next((fields for _, name, fields in _CASES if name == platform), None)
     if template is None or not isinstance(details, dict) or set(details) != set(template):
@@ -83,13 +110,13 @@ def load_custom_case(alert_file, expect_file):
     return payload, platform, details
 
 
-def _post(client, path, payload, headers, engine):
+def _post(client, path, payload, headers, engine, expected_status=200):
     stage = f"{engine} {path}"
     try:
         response = client.post(path, content=payload, headers=headers, follow_redirects=False)
     except (httpx.HTTPError, ValueError, UnicodeError):
         raise RehearsalError(f"{stage}: request failed; check the local server and key.") from None
-    if response.status_code != 200:
+    if response.status_code != expected_status:
         raise RehearsalError(f"{stage}: unexpected HTTP {response.status_code}.")
     if response.headers.get_list("X-Wedge-Request-ID") != [headers["X-Wedge-Request-ID"]]:
         raise RehearsalError(f"{stage}: missing or mismatched correlation ID.")
@@ -103,17 +130,26 @@ def _post(client, path, payload, headers, engine):
 
 
 def rehearse(client, key, cases=_CASES):
-    """Validate and simulate alerts; return only verified expected intent."""
+    """Validate and simulate alerts; return verified intent or rejection."""
     if not key:
         raise RehearsalError("Set WEDGE_API_KEY to the local server's configured key.")
     results = []
-    for payload, platform, expected in cases:
-        engine = platform.lower()
-        if isinstance(payload, dict):
-            payload = json.dumps(payload, allow_nan=False).encode("utf-8")
+    for case in cases:
         request_id = f"rehearsal-{uuid4().hex}"
         headers = {"X-Wedge-Key": key, "X-Wedge-Request-ID": request_id,
                    "Content-Type": "application/json"}
+        if isinstance(case, RejectedAlert):
+            for path in ("/webhook/validate", "/webhook/simulate"):
+                body = _post(client, path, case.payload, headers, "rejection", expected_status=422)
+                if set(body) != {"detail"} or _issue_keys(body["detail"], response=True) != case.issues:
+                    raise RehearsalError(f"{path}: validation issue mismatch.")
+            results.append({"request_id": request_id, "status": "rejected", "http_status": 422,
+                            "issue_count": sum(case.issues.values())})
+            continue
+        payload, platform, expected = case
+        engine = platform.lower()
+        if isinstance(payload, dict):
+            payload = json.dumps(payload, allow_nan=False).encode("utf-8")
         validation = _post(client, "/webhook/validate", payload, headers, engine)
         if validation != {"status": "valid", "engine": engine}:
             raise RehearsalError(f"{platform}: unexpected validation acknowledgement.")
@@ -135,7 +171,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8000, help="Local server port (default: 8000).")
     parser.add_argument("--alert-file", help="Raw JSON alert to validate and simulate.")
-    parser.add_argument("--expect-file", help="JSON platform and expected normalized intent fields.")
+    parser.add_argument("--expect-file", help="JSON expected normalized intent or HTTP 422 issues.")
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
