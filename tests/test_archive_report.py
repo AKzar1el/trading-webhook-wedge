@@ -1,0 +1,105 @@
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import app as webhook
+import httpx
+from archive_report import main
+
+TOKEN = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+MT5_ALERT = (b'{"engine":"mt5","symbol":" EURUSD ","action":"buy","volume":1,'
+             b'"magic_number":9223372036854775807}')
+SOLANA_ALERT = (b'{"engine":"solana","symbol":"' + TOKEN.encode() +
+                b'","action":"buy","volume":100000000,"slippage":1.139}')
+
+
+def mt5_ack(status="execution_unknown"):
+    details = {"symbol": "EURUSD", "action": "buy", "requested_volume": 1,
+               "magic_number": "9223372036854775807"}
+    if status == "partially_executed":
+        details.update(ticket=2**64 - 1, volume=0.25, price=1.2,
+                       comment="private comment", retcode=10010, partial=True)
+    else:
+        details["message"] = "private message"
+    return {"status": status, "platform": "MT5", "details": details}
+
+
+def quote_ack():
+    return {"status": "quote_only", "platform": "Solana", "details": {
+        "status": "quote_only", "info": "private info", "quote": {
+            "inputMint": "So11111111111111111111111111111111111111112",
+            "outputMint": TOKEN, "inAmount": "100000000", "outAmount": "10000",
+            "otherAmountThreshold": "9887", "swapMode": "ExactIn", "slippageBps": 113,
+        },
+    }}
+
+
+class ArchiveReportTests(unittest.TestCase):
+    def run_report(self, alert, saved):
+        raw = saved if isinstance(saved, bytes) else json.dumps(saved).encode()
+        with tempfile.TemporaryDirectory() as directory:
+            ack_file, alert_file = (Path(directory) / name for name in ("ack.json", "alert.json"))
+            ack_file.write_bytes(raw)
+            alert_file.write_bytes(alert)
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, {"WEDGE_API_KEY": "", "WEDGE_ENABLE_LIVE_MT5": "1",
+                                         "WEDGE_ENABLE_SOLANA_QUOTES": "1"}), \
+                    patch.object(webhook, "execute_mt5_order") as mt5, \
+                    patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana, \
+                    patch.object(httpx.HTTPTransport, "handle_request",
+                                 side_effect=AssertionError("network prohibited")) as sync_http, \
+                    patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                                 side_effect=AssertionError("network prohibited")) as async_http, \
+                    redirect_stdout(stdout), redirect_stderr(stderr):
+                code = main([str(ack_file), str(alert_file)])
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            sync_http.assert_not_called()
+            async_http.assert_not_called()
+            self.assertEqual(ack_file.read_bytes(), raw)
+            self.assertEqual(alert_file.read_bytes(), alert)
+            self.assertEqual(set(Path(directory).iterdir()), {ack_file, alert_file})
+            return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_matched_saved_acknowledgements(self):
+        for alert, saved in ((MT5_ALERT, mt5_ack()),
+                             (MT5_ALERT, mt5_ack("partially_executed")),
+                             (SOLANA_ALERT, quote_ack())):
+            with self.subTest(status=saved["status"]):
+                code, output, error = self.run_report(alert, saved)
+                self.assertEqual(code, 0)
+                self.assertNotIn("Archive report failed:", error)
+                report = json.loads(output)
+                self.assertEqual(report["comparison_source"], "archived_alert_current_simulation")
+                self.assertEqual(report["source"], "saved_acknowledgement_unverified")
+                self.assertEqual(report["context_comparison"]["status"], "matched")
+                self.assertNotIn("private", output)
+                if saved["platform"] == "MT5":
+                    self.assertTrue(report["reconciliation_required"])
+
+    def test_mismatch_and_invalid_inputs(self):
+        for alert, saved, field in (
+            (MT5_ALERT.replace(b'"volume":1', b'"volume":2'), mt5_ack(), "requested_volume"),
+            (SOLANA_ALERT.replace(b"1.139", b"1.129"), quote_ack(), "slippage_bps"),
+        ):
+            with self.subTest(field=field):
+                code, output, error = self.run_report(alert, saved)
+                self.assertEqual((code, error), (2, ""))
+                self.assertEqual(json.loads(output)["context_comparison"], {
+                    "status": "mismatched", "mismatched_fields": [field]})
+        for alert, saved in (
+            (b'{"engine":"mt5","engine":"private-value"}', mt5_ack()),
+            (MT5_ALERT, b"private-invalid-ack"),
+            (MT5_ALERT, quote_ack()),
+            (b" " * 16385, mt5_ack()),
+        ):
+            with self.subTest(alert=alert[:32]):
+                code, output, error = self.run_report(alert, saved)
+                self.assertEqual((code, output), (1, ""))
+                self.assertIn("Archive report failed:", error)
+                self.assertNotIn("private", error)

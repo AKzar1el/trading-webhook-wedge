@@ -189,6 +189,19 @@ The command sends the original alert bytes (up to 16 KiB) through validation and
 
 Use the resulting file directly with `reconciliation_report.py ack.json --simulation-file simulation.json` for MT5 partial or unknown outcomes, or `quote_report.py quote.json simulation.json` for saved Solana quotes. This is a new simulation of archived intent using the current code, not a reconstruction of a historical response, proof of execution, or permission to retry. Unlike a rehearsal with an independent expectation, capture mode does not verify that the normalized intent matches your intended outcome. It never calls a live adapter or quote provider and cannot be combined with the suite or expectation options.
 
+### Compare a saved acknowledgement directly with an archived alert
+
+If you have the original raw alert and a saved MT5 partial/unknown or Solana quote-only acknowledgement, you can compare them without creating an intermediate simulation file:
+
+```bash
+python archive_report.py ack.json alert.json
+```
+
+The command uses the same offline ingress and report validators as the two-step capture workflow. It reads both input files without modifying them, needs no server or API key, and never contacts a terminal, quote provider, or notification service. The JSON report includes `comparison_source: archived_alert_current_simulation`, the reported intent comparison, and the same reconciliation caveats as the existing reports. Exit 0 means the reported fields match; exit 2 means valid but different intent; exit 1 means invalid input, an unsupported or cross-platform acknowledgement, or a file error. The raw alert limit is 16 KiB, and the existing acknowledgement limits apply. Keep saved data private.
+
+A matching report is not evidence that the acknowledgement is authentic or that a trade took place. It compares current simulation semantics with saved fields only; reconcile uncertain MT5 outcomes with terminal or broker records before any retry.
+
+
 ### Correlate relay requests with acknowledgements
 
 A trusted relay can attach an optional `X-Wedge-Request-ID` header to `/webhook/validate`, `/webhook/simulate`, or `/webhook`. The bridge echoes the same ID in the response header on handled successes and errors after authentication, including simulated acknowledgements, quote-only results and MT5 reconciliation responses. This lets a relay associate a response with its own alert record without changing the JSON payload or response envelope.
