@@ -285,6 +285,58 @@ class ArchiveReportTests(unittest.TestCase):
         self.assertEqual(json.loads(output)["counts"], {
             "matched": 2, "mismatched": 0, "invalid": 0})
 
+    def test_review_summary_omits_values_and_preserves_review_outcomes(self):
+        entries = [
+            ("private-unknown", MT5_ALERT, mt5_ack()),
+            ("private-partial", MT5_ALERT.replace(b'"volume":1', b'"volume":2'),
+             mt5_ack("partially_executed")),
+            ("private-broken", MT5_ALERT, b"private-invalid-ack"),
+            ("private-quote", SOLANA_ALERT, quote_ack()),
+            ("private-simulation", MT5_ALERT, simulated_ack("MT5")),
+        ]
+        code, output, error = self.run_batch(
+            entries, options=("--review-summary", "--require-clear-review"))
+        self.assertEqual((code, error), (1, ""))
+        report = json.loads(output)
+        self.assertEqual(report["report_format"], "redacted_review_summary")
+        self.assertEqual(report["counts"], {"matched": 3, "mismatched": 1, "invalid": 1})
+        self.assertEqual(report["review_queue"], [
+            {"index": 1, "reasons": ["mt5_reconciliation_required"]},
+            {"index": 2, "reasons": ["mt5_reconciliation_required", "intent_mismatch"]},
+            {"index": 3, "reasons": ["invalid_pair"]},
+        ])
+        self.assertEqual(report["cases"], [
+            {"index": 1, "status": "matched", "platform": "MT5",
+             "acknowledgement_status": "execution_unknown", "mismatched_fields": []},
+            {"index": 2, "status": "mismatched", "platform": "MT5",
+             "acknowledgement_status": "partially_executed", "mismatched_fields": ["requested_volume"]},
+            {"index": 3, "status": "invalid"},
+            {"index": 4, "status": "matched", "platform": "Solana",
+             "acknowledgement_status": "quote_only", "mismatched_fields": []},
+            {"index": 5, "status": "matched", "platform": "MT5",
+             "acknowledgement_status": "simulated", "mismatched_fields": []},
+        ])
+        for value in ("private", "EURUSD", TOKEN, "9223372036854775807",
+                      "18446744073709551615", "reported_fill", "100000000"):
+            self.assertNotIn(value, output)
+
+    def test_review_summary_single_and_batch_keep_exit_codes(self):
+        for alert, ack, expected in (
+            (MT5_ALERT, simulated_ack("MT5"), 0),
+            (SOLANA_ALERT, quote_ack(), 0),
+            (MT5_ALERT, mt5_ack(), 3),
+            (MT5_ALERT.replace(b'"volume":1', b'"volume":2'), mt5_ack(), 2),
+        ):
+            with self.subTest(expected=expected, ack=ack["status"]):
+                options = ("--review-summary", "--require-clear-review")
+                single = self.run_report(alert, ack, *options)
+                batch = self.run_batch([("private-label", alert, ack)], options=options)
+                self.assertEqual((single[0], batch[0]), (expected, expected))
+                self.assertEqual((single[2], batch[2]), ("", ""))
+                single_report, batch_report = map(json.loads, (single[1], batch[1]))
+                self.assertEqual(single_report, batch_report)
+                self.assertNotIn("private", single[1] + batch[1])
+
     def test_batch_exit_codes(self):
         for alert, expected_code, status in (
             (MT5_ALERT, 0, "matched"),

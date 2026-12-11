@@ -67,6 +67,46 @@ def _error_message(exc):
     return "Cannot read or interpret acknowledgement file."
 
 
+def _review_reasons(report, status):
+    if status == "invalid":
+        return ["invalid_pair"]
+    reasons = []
+    if report.get("reconciliation_required") is True:
+        reasons.append("mt5_reconciliation_required")
+    if status == "mismatched":
+        reasons.append("intent_mismatch")
+    return reasons
+
+
+def _review_summary(report, manifest):
+    """Project only validated outcome metadata; never copy input labels or values."""
+    if manifest:
+        status = report["status"]
+        counts = report["counts"]
+        cases = report["cases"]
+    else:
+        status = report["context_comparison"]["status"]
+        counts = {key: int(status == key) for key in ("matched", "mismatched", "invalid")}
+        cases = [{"status": status, "report": report}]
+    summaries, queue = [], []
+    for index, case in enumerate(cases, 1):
+        case_status = case["status"]
+        detail = case.get("report", {})
+        summary = {"index": index, "status": case_status}
+        if case_status != "invalid":
+            summary.update(platform=detail["platform"],
+                           acknowledgement_status=detail["status"],
+                           mismatched_fields=detail["context_comparison"]["mismatched_fields"])
+        summaries.append(summary)
+        reasons = _review_reasons(detail, case_status)
+        if reasons:
+            queue.append({"index": index, "reasons": reasons})
+    return {"report_format": "redacted_review_summary", "status": status,
+            "counts": counts, "review_queue": queue, "cases": summaries,
+            "note": "Case indices refer to input order. Saved evidence is unverified; "
+                    "a match does not establish execution or authorize retry."}
+
+
 def report_from_manifest(manifest_file):
     """Reconcile a bounded set of saved pairs without losing later outcomes."""
     try:
@@ -94,21 +134,16 @@ def report_from_manifest(manifest_file):
     review_queue = []
     for entry in entries:
         case = {"name": entry["name"]}
-        reasons = []
         try:
             ack = _suite_fixture(path.parent, entry["ack"])
             alert = _suite_fixture(path.parent, entry["alert"])
             report = report_from_alert(ack, alert)
             status = report["context_comparison"]["status"]
             case["report"] = report
-            if report.get("reconciliation_required") is True:
-                reasons.append("mt5_reconciliation_required")
-            if status == "mismatched":
-                reasons.append("intent_mismatch")
         except (OSError, ValueError, RehearsalError) as exc:
             status = "invalid"
             case["error"] = _error_message(exc)
-            reasons.append("invalid_pair")
+        reasons = _review_reasons(case.get("report", {}), status)
         counts[status] += 1
         cases.append({**case, "status": status})
         if reasons:
@@ -125,6 +160,8 @@ def main(argv=None):
     parser.add_argument("--manifest", help="JSON manifest of named archived alert and acknowledgement pairs.")
     parser.add_argument("--require-clear-review", action="store_true",
                         help="Exit 3 for matched intent with outstanding review; preserve exits 1 and 2.")
+    parser.add_argument("--review-summary", action="store_true",
+                        help="Emit outcome metadata without case names or sensitive intent values.")
     args = parser.parse_args(argv)
     if args.manifest is not None:
         if args.ack_file is not None or args.alert_file is not None:
@@ -143,6 +180,8 @@ def main(argv=None):
     except (OSError, ValueError, RehearsalError) as exc:
         print(f"Archive report failed: {_error_message(exc)}", file=sys.stderr)
         return 1
+    if args.review_summary:
+        report = _review_summary(report, args.manifest is not None)
     print(json.dumps(report, indent=2, allow_nan=False))
     if args.require_clear_review and status == "matched" and needs_review:
         return 3

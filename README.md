@@ -276,6 +276,14 @@ python archive_report.py --manifest archive/manifest.json --require-clear-review
 
 This returns exit 3 when all intent comparisons match but the saved evidence still requires MT5 reconciliation. Exit 1 (invalid evidence) and exit 2 (intent mismatch) retain precedence. Exit 0 means matching intent and no identified review item, not authenticated evidence or permission to dispatch or retry. The JSON report is unchanged and remains available on standard output for every successfully generated report, including exit 3. Without this option, existing exit behavior is unchanged.
 
+For a compact review report that omits submitted values and manifest labels, add `--review-summary` to either the single-pair or manifest command:
+
+```bash
+python archive_report.py --manifest examples/archive/review.json --review-summary --require-clear-review
+```
+
+This produces `report_format: redacted_review_summary`, the comparison counts, and each case's one-based input index, comparison status, validated platform and acknowledgement status, and mismatched field names. The review queue uses indices instead of case names. Invalid pairs retain their status and review reason, but omit diagnostics; inspect the ordinary private report for details. Symbol and mint values, amounts, prices, order tickets, magic numbers, paths, labels, and provider metadata are not emitted. A single valid pair uses the same format with index 1. Invalid single inputs and invalid manifests retain the existing redacted stderr error and exit 1. The default full report, all comparison results, and exit codes (including exit 3 with `--require-clear-review`) remain unchanged. Review even the summary before sharing: it still reveals the number and types of cases, and it does not authenticate evidence, verify execution, or authorize a retry.
+
 Use 1 to 32 cases, with unique non-secret names (1 to 64 ASCII letters, digits, dots, underscores or hyphens, beginning with a letter or digit). The manifest is limited to 16 KiB; alert and acknowledgement size limits remain unchanged. Both paths must be relative to and resolve inside the manifest's directory. Invalid manifest structure is rejected before processing; missing or invalid individual files are reported per case. The command never changes input files, calls execution adapters or makes external requests. Keep the report private: valid cases contain selected saved intent and quote or partial-fill fields.
 
 ### Correlate relay requests with acknowledgements
