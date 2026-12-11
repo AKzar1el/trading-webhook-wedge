@@ -141,6 +141,14 @@ python relay_rehearsal.py --in-process --inspect-alert-file alert.json
 
 A valid alert prints `status: simulated`, HTTP status 200, the platform and normalized intent fields (excluding the informational comment), and exits 0. A payload rejected by ingress prints `status: rejected` and its HTTP status, with stable issue locations and codes for HTTP 422 or the invalid-body diagnostic for HTTP 400, and exits 1. An unreadable, empty or oversized file also exits 1 with a redacted diagnostic. This inspects the original bytes with current simulation semantics, not an independently verified expectation, a quote, or a fill. It requires no server, key, network or output file; it never sends an ordinary webhook or changes the alert. Keep the output private, and use an independently derived expectation for subsequent regression tests.
 
+To triage several raw alerts before authoring expectations, repeat the inspection option (up to 32 files):
+
+```bash
+python relay_rehearsal.py --in-process --inspect-alert-file alert-a.json --inspect-alert-file alert-b.json
+```
+
+Batch output lists each result by its one-based argument index, without printing file paths, and counts `simulated`, `rejected` and `failed` alerts. It continues after a rejected or unreadable file and exits 1 with `status: needs_review` if any file needs attention; otherwise it exits 0 with `status: passed`. Each file retains the original byte limit. A single file keeps its original output format. This is offline inspection, not proof of an independently expected result or execution readiness.
+
 To regression-test your own relay alert, save its original JSON body in `alert.json` and the independently expected normalized intent in `expected.json`. For example, `alert.json`:
 
 ```json

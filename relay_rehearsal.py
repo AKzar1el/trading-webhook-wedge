@@ -305,6 +305,22 @@ def inspect_alert(client, key, payload):
             "details": {field: details[field] for field in template}}
 
 
+def inspect_batch(client, key, alert_files):
+    """Inspect each original file in argument order, retaining every outcome."""
+    results = []
+    counts = Counter()
+    for index, alert_file in enumerate(alert_files, 1):
+        try:
+            result = inspect_alert(client, key, _read_fixture(alert_file, "Alert"))
+        except RehearsalError as exc:
+            result = {"status": "failed", "error": str(exc)}
+        counts[result["status"]] += 1
+        results.append({"index": index, **result})
+    return {"status": "needs_review" if counts["rejected"] or counts["failed"] else "passed",
+            "simulated": counts["simulated"], "rejected": counts["rejected"],
+            "failed": counts["failed"], "alerts": results}
+
+
 def rehearse_suite(client, key, cases):
     """Return all named outcomes, even when an individual case fails."""
     if not key:
@@ -356,7 +372,8 @@ def main(argv=None):
     parser.add_argument("--alert-file", help="Raw JSON alert to validate and simulate.")
     parser.add_argument("--expect-file", help="JSON expected normalized intent or HTTP 422 issues.")
     parser.add_argument("--suite-file", help="JSON manifest of named alert/expectation file pairs.")
-    parser.add_argument("--inspect-alert-file", help="Preview raw alert intent or rejection (in-process only).")
+    parser.add_argument("--inspect-alert-file", action="append",
+                        help="Preview raw alert intent or rejection (in-process only; repeat for a batch).")
     parser.add_argument("--capture-alert-file", help="Archived raw alert to capture as a simulated acknowledgement.")
     parser.add_argument("--output-file", help="New UTF-8 acknowledgement file (capture mode only).")
     args = parser.parse_args(argv)
@@ -365,6 +382,8 @@ def main(argv=None):
             args.inspect_alert_file, args.output_file)):
         parser.error("--preflight cannot be combined with alert, suite, inspection or capture fixtures")
     if args.inspect_alert_file is not None:
+        if len(args.inspect_alert_file) > _MAX_SUITE_CASES:
+            parser.error(f"--inspect-alert-file accepts at most {_MAX_SUITE_CASES} files")
         if not args.in_process:
             parser.error("--inspect-alert-file requires --in-process")
         if any(value is not None for value in (args.alert_file, args.expect_file,
@@ -400,12 +419,16 @@ def main(argv=None):
             print(json.dumps(report, indent=2))
             return 0 if report["status"] == "passed" else 1
         if args.inspect_alert_file is not None:
-            payload = _read_fixture(args.inspect_alert_file, "Alert")
-            with _in_process_client() as (client, key):
-                report = inspect_alert(client, key, payload)
+            if len(args.inspect_alert_file) == 1:
+                payload = _read_fixture(args.inspect_alert_file[0], "Alert")
+                with _in_process_client() as (client, key):
+                    report = inspect_alert(client, key, payload)
+            else:
+                with _in_process_client() as (client, key):
+                    report = inspect_batch(client, key, args.inspect_alert_file)
             report["transport"] = "in_process"
             print(json.dumps(report, indent=2, allow_nan=False))
-            return 0 if report["status"] == "simulated" else 1
+            return 0 if report["status"] in ("simulated", "passed") else 1
         if args.capture_alert_file:
             payload = _read_fixture(args.capture_alert_file, "Alert")
             with _in_process_client() as (client, key):

@@ -81,6 +81,56 @@ class RelayInspectionTests(unittest.TestCase):
         self.assertEqual((report["status"], report["http_status"]), ("rejected", 400))
         self.assertTrue(report["error"])
 
+    def test_batch_inspection_keeps_all_outcomes_and_continues_after_bad_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            valid = root / "valid.json"
+            rejected = root / "rejected.json"
+            missing = root / "private-path.json"
+            valid.write_bytes(b'{"engine":"mt5","symbol":" EURUSD ","action":"sell","volume":1}')
+            rejected.write_bytes(b'{"engine":"mt5","secret":1,"secret":2}')
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1",
+                                         "WEDGE_ENABLE_SOLANA_QUOTES": "1"}), \
+                    patch.object(webhook, "execute_mt5_order") as mt5, \
+                    patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana, \
+                    patch.object(httpx.HTTPTransport, "handle_request", side_effect=AssertionError("network prohibited")), \
+                    patch.object(httpx.AsyncHTTPTransport, "handle_async_request", side_effect=AssertionError("network prohibited")), \
+                    redirect_stdout(stdout), redirect_stderr(stderr):
+                code = main(["--in-process", "--inspect-alert-file", str(rejected),
+                             "--inspect-alert-file", str(missing),
+                             "--inspect-alert-file", str(valid)])
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            self.assertEqual((code, stderr.getvalue()), (1, ""))
+            report = json.loads(stdout.getvalue())
+            self.assertEqual((report["status"], report["simulated"], report["rejected"],
+                              report["failed"], report["transport"]), ("needs_review", 1, 1, 1, "in_process"))
+            self.assertEqual([(a["index"], a["status"]) for a in report["alerts"]],
+                             [(1, "rejected"), (2, "failed"), (3, "simulated")])
+            self.assertEqual(report["alerts"][2]["details"]["symbol"], "EURUSD")
+            self.assertNotIn("private-path", stdout.getvalue())
+            self.assertNotIn("secret", stdout.getvalue())
+            self.assertEqual(set(root.iterdir()), {valid, rejected})
+
+    def test_batch_inspection_all_valid_and_case_bound(self):
+        with tempfile.TemporaryDirectory() as directory:
+            alert = Path(directory) / "alert.json"
+            alert.write_bytes(b'{"engine":"mt5","symbol":"EURUSD","action":"buy","volume":1}')
+            args = ["--in-process", "--inspect-alert-file", str(alert), "--inspect-alert-file", str(alert)]
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                self.assertEqual(main(args), 0)
+            self.assertEqual(stderr.getvalue(), "")
+            report = json.loads(stdout.getvalue())
+            self.assertEqual((report["status"], report["simulated"], report["rejected"], report["failed"]),
+                             ("passed", 2, 0, 0))
+            with patch("relay_rehearsal._in_process_client") as client, \
+                    redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                main(["--in-process"] + ["--inspect-alert-file", str(alert)] * 33)
+            self.assertEqual(exc.exception.code, 2)
+            client.assert_not_called()
+
     def test_file_bounds_and_option_conflicts(self):
         for payload in (b"", b" " * 16385):
             code, output, error = self.inspect(payload)
