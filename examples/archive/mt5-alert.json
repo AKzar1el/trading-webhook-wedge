@@ -1,0 +1,7 @@
+{
+  "engine": "mt5",
+  "symbol": " EURUSD ",
+  "action": "buy",
+  "volume": 1,
+  "magic_number": 9223372036854775807
+}

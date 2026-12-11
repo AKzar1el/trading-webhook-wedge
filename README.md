@@ -219,6 +219,14 @@ A matching report is not evidence that the acknowledgement is authentic or that 
 
 ### Reconcile multiple archived alert pairs offline
 
+Try the checked-in [synthetic archive examples](examples/archive/) first, without a running server, API key, broker or quote provider:
+
+```bash
+python archive_report.py --manifest examples/archive/review.json --require-clear-review
+```
+
+All three intent comparisons match, but the intentionally synthetic MT5 unknown acknowledgement remains in the review queue, so the command exits 3. Replace `review.json` with `clean.json` (exit 0, no review items), `mismatch.json` (exit 2, changed MT5 lot size) or `mixed.json` (exit 1, also includes malformed evidence). The sample quote and unknown acknowledgement are fabricated fixtures, not market data or evidence of any order. No input files are changed. Copy the manifest pattern into a separate private directory for your own archived evidence.
+
 For an incident review or relay archive with several records, keep the original alerts and saved acknowledgements together in a private directory. Create a manifest such as `archive/manifest.json`:
 
 ```json

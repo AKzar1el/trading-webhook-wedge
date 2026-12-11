@@ -1,0 +1,17 @@
+{
+  "status": "quote_only",
+  "platform": "Solana",
+  "details": {
+    "status": "quote_only",
+    "info": "Synthetic example only; no quote request was made",
+    "quote": {
+      "inputMint": "So11111111111111111111111111111111111111112",
+      "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "inAmount": "100000000",
+      "outAmount": "10000",
+      "otherAmountThreshold": "9887",
+      "swapMode": "ExactIn",
+      "slippageBps": 113
+    }
+  }
+}

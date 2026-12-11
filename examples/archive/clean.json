@@ -1,0 +1,12 @@
+[
+  {
+    "name": "mt5-simulation",
+    "alert": "mt5-alert.json",
+    "ack": "mt5-simulated.json"
+  },
+  {
+    "name": "solana-quote",
+    "alert": "solana-alert.json",
+    "ack": "solana-quote.json"
+  }
+]

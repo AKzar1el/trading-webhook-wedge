@@ -1,0 +1,11 @@
+{
+  "status": "execution_unknown",
+  "platform": "MT5",
+  "details": {
+    "symbol": "EURUSD",
+    "action": "buy",
+    "magic_number": "9223372036854775807",
+    "requested_volume": 1,
+    "message": "Synthetic example only; no order was submitted"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "status": "simulated",
+  "platform": "MT5",
+  "details": {
+    "symbol": "EURUSD",
+    "action": "buy",
+    "magic_number": "9223372036854775807",
+    "mock": true,
+    "volume": 1,
+    "comment": "Synthetic example only"
+  }
+}

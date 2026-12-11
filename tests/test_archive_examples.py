@@ -1,0 +1,58 @@
+"""Verify the shipped synthetic archive examples through the actual offline CLI."""
+
+import io
+import json
+import os
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import app as webhook
+import httpx
+from archive_report import main
+
+
+class ArchiveExamplesTests(unittest.TestCase):
+    def test_examples_cover_review_and_comparison_exit_codes(self):
+        root = Path(__file__).resolve().parents[1] / "examples" / "archive"
+        before = {p.name: p.read_bytes() for p in root.iterdir()}
+        review = [{"name": "mt5-unknown", "reasons": ["mt5_reconciliation_required"]}]
+        mismatch = review + [{"name": "mt5-changed-intent", "reasons": ["intent_mismatch"]}]
+        mixed = mismatch + [{"name": "invalid-evidence", "reasons": ["invalid_pair"]}]
+        cases = [
+            ("clean", 0, (2, 0, 0), []),
+            ("review", 3, (3, 0, 0), review),
+            ("mismatch", 2, (3, 1, 0), mismatch),
+            ("mixed", 1, (3, 1, 1), mixed),
+        ]
+        with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1",
+                                     "WEDGE_ENABLE_SOLANA_QUOTES": "1"}), \
+                patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana, \
+                patch.object(httpx.HTTPTransport, "handle_request",
+                             side_effect=AssertionError("network prohibited")) as sync_http, \
+                patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                             side_effect=AssertionError("network prohibited")) as async_http:
+            for name, code, counts, queue in cases:
+                with self.subTest(manifest=name):
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with redirect_stdout(stdout), redirect_stderr(stderr):
+                        actual = main(["--manifest", str(root / f"{name}.json"),
+                                       "--require-clear-review"])
+                    self.assertEqual(actual, code)
+                    self.assertNotIn("Archive report failed:", stderr.getvalue())
+                    report = json.loads(stdout.getvalue())
+                    self.assertEqual(report["counts"], dict(zip(
+                        ("matched", "mismatched", "invalid"), counts)))
+                    self.assertEqual(report["review_queue"], queue)
+                    self.assertEqual([case["name"] for case in report["cases"]],
+                                     [case["name"] for case in json.loads(before[f"{name}.json"])])
+                    if name in ("mismatch", "mixed"):
+                        self.assertEqual(report["cases"][3]["report"]["context_comparison"],
+                                         {"status": "mismatched", "mismatched_fields": ["requested_volume"]})
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            sync_http.assert_not_called()
+            async_http.assert_not_called()
+        self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
