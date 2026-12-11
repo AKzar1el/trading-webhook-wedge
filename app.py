@@ -11,7 +11,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Depends, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security.api_key import APIKeyHeader
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, RootModel, field_validator, model_validator
 from typing import Annotated, Literal
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
@@ -20,7 +20,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 # Import executors
 from http_framing import HTTPBodyTooLarge, InvalidHTTPFraming, declared_body_length
 from json_limits import decode_json_wire_text, exceeds_json_depth, exceeds_json_integer_digits, is_supported_json_media_type
-from mt5_executor import MAX_MT5_MAGIC_NUMBER, MT5ExecutionUnknown, execute_mt5_order, has_invalid_symbol_characters, is_valid_mt5_symbol, mt5_execution_mode, simulated_mt5_details
+from mt5_executor import MAX_MT5_MAGIC_NUMBER, MAX_MT5_ORDER_TICKET, MT5ExecutionUnknown, execute_mt5_order, has_invalid_symbol_characters, is_valid_mt5_symbol, mt5_execution_mode, simulated_mt5_details
 from solana_executor import MAX_SAFE_RAW_AMOUNT, WSOL_MINT, execute_solana_swap, is_valid_mint_address, is_valid_raw_amount, solana_execution_mode, simulated_solana_details
 
 MAX_WEBHOOK_BODY_BYTES = 16 * 1024
@@ -500,15 +500,6 @@ class WebhookValidationError(BaseModel):
     detail: list[WebhookValidationIssue]
 
 
-class WebhookAcknowledgement(BaseModel):
-    status: Literal["simulated", "quote_only", "success", "partially_executed", "execution_unknown"]
-    platform: Literal["MT5", "Solana"]
-    details: dict[str, object] = Field(description=(
-        "Adapter-specific outcome details. MT5 partial and unknown outcomes include "
-        "symbol, action, requested_volume and magic_number (a decimal string) for reconciliation."
-    ))
-
-
 class WebhookValidationResult(BaseModel):
     status: Literal["valid"]
     engine: Literal["mt5", "solana"]
@@ -550,6 +541,91 @@ class SolanaSimulationResult(BaseModel):
 WebhookSimulationResult = Annotated[
     MT5SimulationResult | SolanaSimulationResult, Field(discriminator="platform")
 ]
+
+
+class MT5FillDetails(BaseModel):
+    ticket: int = Field(
+        ge=0, le=MAX_MT5_ORDER_TICKET,
+        description="Unsigned 64-bit order ticket; use a lossless JSON parser for large values. Zero means no ticket available.",
+    )
+    volume: float = Field(gt=0, allow_inf_nan=False, description="Reported filled lots.")
+    price: float = Field(gt=0, allow_inf_nan=False)
+    comment: str
+
+
+class MT5FullFillDetails(MT5FillDetails):
+    retcode: Literal[10009]
+
+
+class MT5ReconciliationContext(BaseModel):
+    symbol: str
+    action: Literal["buy", "sell"]
+    requested_volume: float = Field(gt=0, allow_inf_nan=False, description="Originally requested lots.")
+    magic_number: str = Field(
+        pattern=r"^(0|[1-9][0-9]{0,18})$",
+        description=f"MT5 magic number from 0 to {MAX_MT5_MAGIC_NUMBER}, encoded as a decimal string.",
+    )
+
+
+class MT5PartialFillDetails(MT5FillDetails, MT5ReconciliationContext):
+    retcode: Literal[10010]
+    partial: Literal[True]
+
+
+class MT5UnknownDetails(MT5ReconciliationContext):
+    message: str
+
+
+class MT5SuccessResult(BaseModel):
+    status: Literal["success"]
+    platform: Literal["MT5"]
+    details: MT5FullFillDetails
+
+
+class MT5PartialResult(BaseModel):
+    status: Literal["partially_executed"]
+    platform: Literal["MT5"]
+    details: MT5PartialFillDetails
+
+
+class MT5UnknownResult(BaseModel):
+    status: Literal["execution_unknown"]
+    platform: Literal["MT5"]
+    details: MT5UnknownDetails
+
+
+class SolanaQuote(BaseModel):
+    # Provider metadata is passed through unchanged after quote validation.
+    model_config = ConfigDict(extra="allow")
+    inputMint: str
+    outputMint: str
+    inAmount: str = Field(pattern=r"^[1-9][0-9]{0,15}$", description="Requested raw input units as a decimal string.")
+    outAmount: str = Field(pattern=r"^[0-9]{1,20}$", description="Positive quoted raw output units as an unsigned 64-bit decimal string.")
+    otherAmountThreshold: str = Field(
+        pattern=r"^[0-9]{1,20}$",
+        description="Minimum raw output units as a decimal string, validated against requested slippage.",
+    )
+    swapMode: Literal["ExactIn"]
+    slippageBps: int = Field(ge=0, le=10000)
+
+
+class SolanaQuoteDetails(BaseModel):
+    status: Literal["quote_only"]
+    quote: SolanaQuote
+    info: str
+
+
+class SolanaQuoteResult(BaseModel):
+    status: Literal["quote_only"]
+    platform: Literal["Solana"]
+    details: SolanaQuoteDetails
+
+
+class WebhookAcknowledgement(RootModel[
+    MT5SimulationResult | SolanaSimulationResult | SolanaQuoteResult
+    | MT5SuccessResult | MT5PartialResult | MT5UnknownResult
+]):
+    """Document existing wire outcomes without validating responses after dispatch."""
 
 
 class HealthResponse(BaseModel):

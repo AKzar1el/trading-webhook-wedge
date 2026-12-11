@@ -644,14 +644,36 @@ class WebhookTests(unittest.TestCase):
             "$ref": "#/components/schemas/WebhookAcknowledgement"
         })
         acknowledgement = schema["components"]["schemas"]["WebhookAcknowledgement"]
-        self.assertEqual(set(acknowledgement["required"]), {"status", "platform", "details"})
-        properties = acknowledgement["properties"]
-        self.assertEqual(set(properties["status"]["enum"]), {
-            "simulated", "quote_only", "success", "partially_executed", "execution_unknown"
+        variants = {}
+        for variant_ref in acknowledgement["anyOf"]:
+            variant = models[variant_ref["$ref"].rsplit("/", 1)[-1]]
+            self.assertEqual(set(variant["required"]), {"status", "platform", "details"})
+            properties = variant["properties"]
+            key = (properties["status"]["const"], properties["platform"]["const"])
+            self.assertNotIn(key, variants)
+            variants[key] = models[properties["details"]["$ref"].rsplit("/", 1)[-1]]
+        self.assertEqual(set(variants), {
+            ("simulated", "MT5"), ("simulated", "Solana"), ("quote_only", "Solana"),
+            ("success", "MT5"), ("partially_executed", "MT5"), ("execution_unknown", "MT5"),
         })
-        self.assertEqual(set(properties["platform"]["enum"]), {"MT5", "Solana"})
-        self.assertEqual(properties["details"]["type"], "object")
-        self.assertTrue(properties["details"]["additionalProperties"])
+        partial = variants[("partially_executed", "MT5")]
+        unknown = variants[("execution_unknown", "MT5")]
+        context = {"symbol", "action", "requested_volume", "magic_number"}
+        self.assertEqual(set(partial["required"]), context | {
+            "ticket", "volume", "price", "retcode", "comment", "partial",
+        })
+        self.assertEqual(set(unknown["required"]), context | {"message"})
+        self.assertNotIn("ticket", unknown["properties"])
+        self.assertEqual(unknown["properties"]["magic_number"]["type"], "string")
+        quote_details = variants[("quote_only", "Solana")]
+        quote = models[quote_details["properties"]["quote"]["$ref"].rsplit("/", 1)[-1]]
+        self.assertEqual(set(quote["required"]), {
+            "inputMint", "outputMint", "inAmount", "outAmount", "otherAmountThreshold",
+            "swapMode", "slippageBps",
+        })
+        self.assertTrue(quote["additionalProperties"])
+        for field in ("inAmount", "outAmount", "otherAmountThreshold"):
+            self.assertEqual(quote["properties"][field]["type"], "string")
         # The schema is documentation only: do not introduce a new validation
         # failure after an order may already have been submitted.
         route = next(route for route in webhook.app.routes if route.path == "/webhook")
@@ -1817,6 +1839,8 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["status"], "quote_only")
         self.assertEqual(response.json()["details"]["quote"], quotes[0])
+        acknowledgement = webhook.WebhookAcknowledgement.model_validate(response.json(), strict=True)
+        self.assertEqual(acknowledgement.model_dump(), response.json())
         self.assertEqual(response.headers["cache-control"], "no-store")
         self.notification.assert_awaited_once()
         self.assertEqual(self.notification.await_args.args[0], "Quote Retrieved (No Trade Executed)")
@@ -2628,13 +2652,19 @@ class WebhookTests(unittest.TestCase):
 class ResponseOrderingTests(unittest.IsolatedAsyncioTestCase):
     async def test_response_body_precedes_best_effort_notification(self):
         cases = (
-            (MT5_PAYLOAD, {"mock": True}, 200, "simulated"),
+            (MT5_PAYLOAD, mt5_executor.simulated_mt5_details("EURUSD", "buy", 0.1), 200, "simulated"),
             (MT5_PAYLOAD, {"ticket": 123, "volume": 0.1, "price": 1.1, "retcode": 10009, "comment": "filled"}, 200, "success"),
             (MT5_PAYLOAD, {"ticket": 123, "volume": 0.04, "price": 1.1, "retcode": 10010, "comment": "partial", "partial": True, "requested_volume": 0.1}, 200, "partially_executed"),
             (MT5_PAYLOAD, mt5_executor.MT5ExecutionUnknown(), 200, "execution_unknown"),
             (MT5_PAYLOAD, RuntimeError(), 500, None),
-            (SOLANA_PAYLOAD, {"mock": True}, 200, "simulated"),
-            (SOLANA_PAYLOAD, {"quote": {}, "status": "quote_only", "info": "No transaction submitted."}, 200, "quote_only"),
+            (SOLANA_PAYLOAD, solana_executor.simulated_solana_details(
+                SOLANA_PAYLOAD["symbol"], "buy", SOLANA_PAYLOAD["volume"]
+            ), 200, "simulated"),
+            (SOLANA_PAYLOAD, {"quote": {
+                "inputMint": solana_executor.WSOL_MINT, "outputMint": SOLANA_PAYLOAD["symbol"],
+                "inAmount": str(SOLANA_PAYLOAD["volume"]), "outAmount": "123",
+                "otherAmountThreshold": "121", "swapMode": "ExactIn", "slippageBps": 100,
+            }, "status": "quote_only", "info": "No transaction submitted."}, 200, "quote_only"),
             (SOLANA_PAYLOAD, RuntimeError(), 500, None),
         )
         for payload, outcome, status_code, status in cases:
@@ -2665,14 +2695,14 @@ class ResponseOrderingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.headers.get("X-Wedge-Request-ID"), "relay-case-01")
                 if status is not None:
                     # Check the documented contract offline, never after real submission.
-                    acknowledgement = webhook.WebhookAcknowledgement.model_validate(response.json())
+                    acknowledgement = webhook.WebhookAcknowledgement.model_validate(response.json(), strict=True).root
                     self.assertEqual(acknowledgement.status, status)
                     self.assertEqual(acknowledgement.platform, "MT5" if payload["engine"] == "mt5" else "Solana")
                     if not isinstance(outcome, Exception):
                         expected_details = outcome
                         if status == "partially_executed":
                             expected_details = {**outcome, "symbol": "EURUSD", "action": "buy", "magic_number": "123456"}
-                        self.assertEqual(acknowledgement.details, expected_details)
+                        self.assertEqual(acknowledgement.details.model_dump(), expected_details)
                 else:
                     error = webhook.WebhookError.model_validate(response.json())
                     self.assertTrue(error.detail)
