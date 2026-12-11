@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
+from xml.etree import ElementTree as ET
 
 import httpx
 
@@ -355,6 +356,25 @@ def rehearse_suite(client, key, cases):
             "failed": failed, "alerts": results}
 
 
+def junit_report(report=None):
+    """Render suite outcomes without fixture names, request IDs or alert values."""
+    if report is None:
+        root = ET.Element("testsuite", name="relay-rehearsal", tests="1", failures="0", errors="1")
+        case = ET.SubElement(root, "testcase", classname="relay-rehearsal", name="suite-setup")
+        ET.SubElement(case, "error", message="Suite could not run; inspect the private JSON diagnostic.")
+    else:
+        alerts = report["alerts"]
+        root = ET.Element("testsuite", name="relay-rehearsal", tests=str(len(alerts)),
+                          failures=str(report["failed"]), errors="0")
+        for index, result in enumerate(alerts, 1):
+            case = ET.SubElement(root, "testcase", classname="relay-rehearsal",
+                                 name=f"case-{index:02d}")
+            if result["status"] == "failed":
+                ET.SubElement(case, "failure",
+                              message="Relay expectation did not match; inspect the private JSON report.")
+    return ET.tostring(root, encoding="unicode")
+
+
 @contextmanager
 def _in_process_client():
     """Use the actual ASGI ingress with disposable credentials and no network."""
@@ -389,6 +409,8 @@ def main(argv=None):
     parser.add_argument("--alert-file", help="Raw JSON alert to validate and simulate.")
     parser.add_argument("--expect-file", help="JSON expected normalized intent or HTTP 422 issues.")
     parser.add_argument("--suite-file", help="JSON manifest of named alert/expectation file pairs.")
+    parser.add_argument("--junit", action="store_true",
+                        help="Emit a redacted JUnit XML report (suite mode only).")
     parser.add_argument("--inspect-alert-file", action="append",
                         help="Preview raw alert intent or rejection (in-process only; repeat for a batch).")
     parser.add_argument("--compare-alert-files", nargs=2, metavar=("BEFORE", "AFTER"),
@@ -396,6 +418,8 @@ def main(argv=None):
     parser.add_argument("--capture-alert-file", help="Archived raw alert to capture as a simulated acknowledgement.")
     parser.add_argument("--output-file", help="New UTF-8 acknowledgement file (capture mode only).")
     args = parser.parse_args(argv)
+    if args.junit and not args.suite_file:
+        parser.error("--junit requires --suite-file")
     if args.preflight and any(value is not None for value in (
             args.alert_file, args.expect_file, args.suite_file, args.capture_alert_file,
             args.inspect_alert_file, args.compare_alert_files, args.output_file)):
@@ -485,9 +509,12 @@ def main(argv=None):
                 report = (rehearse_suite(client, key, cases) if args.suite_file else
                           {"status": "passed", "alerts": rehearse(client, key, cases)})
     except RehearsalError as exc:
-        print(f"Rehearsal failed: {exc}", file=sys.stderr)
+        if args.junit:
+            print(junit_report())
+        else:
+            print(f"Rehearsal failed: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps(report, indent=2))
+    print(junit_report(report) if args.junit else json.dumps(report, indent=2))
     return 0 if report["status"] == "passed" else 1
 
 

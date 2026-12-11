@@ -10,6 +10,7 @@ from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, PropertyMock, patch
+from xml.etree import ElementTree as ET
 
 import anyio
 import httpx
@@ -644,6 +645,22 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual([a["status"] for a in offline["alerts"]],
                                  ["simulated", "failed", "rejected", "simulated"])
             self.notification.assert_not_awaited()
+            with patch.dict(os.environ, {"WEDGE_API_KEY": ""}), \
+                    patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                self.assertEqual(main(["--in-process", "--suite-file", str(suite), "--junit"]), 1)
+                xml = stdout.getvalue()
+                report = ET.fromstring(xml)
+                self.assertEqual(report.tag, "testsuite")
+                self.assertEqual((report.get("tests"), report.get("failures"), report.get("errors")),
+                                 ("4", "1", "0"))
+                nodes = report.findall("testcase")
+                self.assertEqual([node.get("name") for node in nodes],
+                                 ["case-01", "case-02", "case-03", "case-04"])
+                self.assertEqual([node.find("failure") is not None for node in nodes],
+                                 [False, True, False, False])
+                for private in ("wrong-intent", "duplicate", "EURUSD", "123456", "rehearsal-"):
+                    self.assertNotIn(private, xml)
+            self.notification.assert_not_awaited()
             suite.write_text(json.dumps([manifest[0], manifest[2], manifest[3]]), encoding="utf-8")
             with patch.dict(os.environ, {"WEDGE_API_KEY": ""}), \
                     patch("sys.stdout", new_callable=io.StringIO) as stdout:
@@ -756,6 +773,42 @@ class WebhookTests(unittest.TestCase):
             mt5.assert_not_called()
             solana.assert_not_awaited()
         self.notification.assert_not_awaited()
+
+    def test_relay_junit_checked_in_suite_and_setup_error(self):
+        from relay_rehearsal import main
+
+        suite = Path(__file__).resolve().parents[1] / "examples" / "relay" / "suite.json"
+        with patch.dict(os.environ, {"WEDGE_API_KEY": ""}), \
+                patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana, \
+                patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            self.assertEqual(main(["--in-process", "--suite-file", str(suite), "--junit"]), 0)
+            report = ET.fromstring(stdout.getvalue())
+            self.assertEqual((report.get("tests"), report.get("failures"), report.get("errors")),
+                             ("5", "0", "0"))
+            self.assertEqual(len(report.findall("testcase")), 5)
+            self.assertFalse(report.findall(".//failure"))
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+        self.notification.assert_not_awaited()
+        with tempfile.TemporaryDirectory() as directory:
+            bad_suite = Path(directory) / "suite.json"
+            bad_suite.write_text(json.dumps([{"name": "private-label", "alert": "missing.json",
+                                             "expect": "missing.json"}]), encoding="utf-8")
+            with patch("relay_rehearsal.httpx.Client") as client, \
+                    patch("sys.stdout", new_callable=io.StringIO) as stdout, \
+                    patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                self.assertEqual(main(["--suite-file", str(bad_suite), "--junit"]), 1)
+                report = ET.fromstring(stdout.getvalue())
+                self.assertEqual((report.get("tests"), report.get("failures"), report.get("errors")),
+                                 ("1", "0", "1"))
+                self.assertIsNotNone(report.find("testcase/error"))
+                self.assertNotIn("private-label", stdout.getvalue() + stderr.getvalue())
+                self.assertNotIn("missing.json", stdout.getvalue() + stderr.getvalue())
+                client.assert_not_called()
+        with patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit) as exc:
+            main(["--in-process", "--junit"])
+        self.assertEqual(exc.exception.code, 2)
 
     def test_relay_rehearsal_suite_validates_every_fixture_before_http(self):
         from relay_rehearsal import main

@@ -213,6 +213,14 @@ Each expectation uses the same normalized-intent or HTTP 422 issue format docume
 
 The JSON report includes the overall `status`, counts of `passed` and `failed` cases, and the named `alerts` in manifest order. A verified rejection counts as a pass. Failed checks identify the case and redacted reason, and subsequent cases still run. Exit 0 means every case matched its expectation; exit 1 means at least one failed. The suite cannot be combined with the single-fixture options. Like the individual rehearsal, it sends only local validation and simulation requests, never dispatches an order, contacts a quote provider or sends a notification. Keep keys and sensitive payloads out of committed fixtures.
 
+For CI test-report viewers, use the same suite with the optional `--junit` flag:
+
+```bash
+python relay_rehearsal.py --in-process --suite-file examples/relay/suite.json --junit > relay-results.xml
+```
+
+This writes JUnit XML to standard output instead of JSON. Cases are identified as `case-01`, `case-02`, and so on in manifest order; expected rejections count as passes. A failed expectation becomes a test failure, and a suite setup error becomes one `suite-setup` error. Exit 0 still means all cases passed; exit 1 means a case or suite setup failed. The XML omits fixture labels, paths, request IDs, submitted values, and raw diagnostics; rerun the default JSON command privately to investigate failures. It does not send any additional requests or enable execution. The flag requires `--suite-file` and also works with the existing local HTTP rehearsal. On Windows PowerShell, use `| Out-File -Encoding utf8 relay-results.xml` instead of shell redirection if your report importer requires UTF-8.
+
 ### Capture a simulated acknowledgement from an archived alert
 
 If you kept the original raw alert but did not save its simulated response, create a standalone acknowledgement using the local ASGI app and no server or API key:
