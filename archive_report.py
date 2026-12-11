@@ -20,15 +20,38 @@ def report_from_alert(ack_file, alert_file):
     with _in_process_client() as (client, key):
         simulation = capture_simulation(client, key, alert)
     simulation_raw = json.dumps(simulation, allow_nan=False).encode("utf-8")
-    if simulation["platform"] == "MT5":
+    platform = simulation["platform"]
+    if platform == "MT5":
         reporter = reconciliation_report.report_from_bytes
+        read_simulated_context = reconciliation_report._simulation_context
+        report_error = reconciliation_report.ReportError
         maximum = reconciliation_report.MAX_BYTES
     else:
         reporter = quote_report.report_from_bytes
+        read_simulated_context = quote_report._simulation_context
+        report_error = quote_report.QuoteReportError
         maximum = quote_report.MAX_QUOTE_ACK_BYTES
     with Path(ack_file).open("rb") as file:
         ack = file.read(maximum + 1)
-    report = reporter(ack, simulation_raw)
+    try:
+        saved_context = read_simulated_context(ack)
+    except report_error:
+        # Preserve the existing partial/unknown and quote-only validation paths.
+        report = reporter(ack, simulation_raw)
+    else:
+        current_context = read_simulated_context(simulation_raw)
+        mismatches = [field for field in current_context
+                      if saved_context[field] != current_context[field]]
+        report = {
+            "source": "saved_acknowledgement_unverified",
+            "status": "simulated",
+            "platform": platform,
+            "simulated_intent": saved_context,
+            "context_comparison": {
+                "status": "mismatched" if mismatches else "matched",
+                "mismatched_fields": mismatches,
+            },
+        }
     report["comparison_source"] = "archived_alert_current_simulation"
     report["comparison_note"] = (
         "The original alert was simulated using the current code, not a historical response. "
@@ -87,7 +110,7 @@ def report_from_manifest(manifest_file):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("ack_file", nargs="?", help="Saved MT5 partial/unknown or Solana quote-only acknowledgement.")
+    parser.add_argument("ack_file", nargs="?", help="Saved simulated, MT5 partial/unknown or Solana quote-only acknowledgement.")
     parser.add_argument("alert_file", nargs="?", help="Original raw webhook alert (up to 16 KiB).")
     parser.add_argument("--manifest", help="JSON manifest of named archived alert and acknowledgement pairs.")
     args = parser.parse_args(argv)

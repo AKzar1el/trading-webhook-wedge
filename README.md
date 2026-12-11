@@ -191,13 +191,15 @@ Use the resulting file directly with `reconciliation_report.py ack.json --simula
 
 ### Compare a saved acknowledgement directly with an archived alert
 
-If you have the original raw alert and a saved MT5 partial/unknown or Solana quote-only acknowledgement, you can compare them without creating an intermediate simulation file:
+If you have the original raw alert and a saved simulated acknowledgement (MT5 or Solana), MT5 partial/unknown acknowledgement, or Solana quote-only acknowledgement, you can compare them without creating an intermediate simulation file:
 
 ```bash
 python archive_report.py ack.json alert.json
 ```
 
 The command uses the same offline ingress and report validators as the two-step capture workflow. It reads both input files without modifying them, needs no server or API key, and never contacts a terminal, quote provider, or notification service. The JSON report includes `comparison_source: archived_alert_current_simulation`, the reported intent comparison, and the same reconciliation caveats as the existing reports. Exit 0 means the reported fields match; exit 2 means valid but different intent; exit 1 means invalid input, an unsupported or cross-platform acknowledgement, or a file error. The raw alert limit is 16 KiB, and the existing acknowledgement limits apply. Keep saved data private.
+
+To check whether normalized intent has changed since a previous offline capture, run `python archive_report.py simulation.json alert.json` against the saved output of capture mode. The report uses `status: simulated` and includes `simulated_intent` and `context_comparison`; it compares only normalized fields, not free-text comments. MT5 intent uses `requested_volume` for the simulated lot size, consistent with the reconciliation report. Both platforms limit saved simulated acknowledgements to 64 KiB. No broker or quote-provider contact is needed.
 
 A matching report is not evidence that the acknowledgement is authentic or that a trade took place. It compares current simulation semantics with saved fields only; reconcile uncertain MT5 outcomes with terminal or broker records before any retry.
 
@@ -218,7 +220,7 @@ For an incident review or relay archive with several records, keep the original 
 python archive_report.py --manifest archive/manifest.json
 ```
 
-The report contains counts of `matched`, `mismatched` and `invalid` pairs, and the named cases in manifest order. Each valid case contains the same report as the single-pair command, including mismatched field names and MT5 reconciliation guidance. An invalid pair gets a redacted diagnostic; later cases still run. Exit 0 means every pair matched; exit 2 means at least one mismatch and no invalid pairs; exit 1 means at least one invalid pair or an invalid manifest. A match does not authenticate an acknowledgement, establish execution, or permit a retry.
+The report contains counts of `matched`, `mismatched` and `invalid` pairs, and the named cases in manifest order. Each valid case contains the same report as the single-pair command, including mismatched field names and MT5 reconciliation guidance for partial or unknown outcomes. A manifest can mix saved simulated, partial/unknown and quote-only acknowledgements. An invalid pair gets a redacted diagnostic; later cases still run. Exit 0 means every pair matched; exit 2 means at least one mismatch and no invalid pairs; exit 1 means at least one invalid pair or an invalid manifest. A match does not authenticate an acknowledgement, establish execution, or permit a retry.
 
 Use 1 to 32 cases, with unique non-secret names (1 to 64 ASCII letters, digits, dots, underscores or hyphens, beginning with a letter or digit). The manifest is limited to 16 KiB; alert and acknowledgement size limits remain unchanged. Both paths must be relative to and resolve inside the manifest's directory. Invalid manifest structure is rejected before processing; missing or invalid individual files are reported per case. The command never changes input files, calls execution adapters or makes external requests. Keep the report private: valid cases contain selected saved intent and quote or partial-fill fields.
 

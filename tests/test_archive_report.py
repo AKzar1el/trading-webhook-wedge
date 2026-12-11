@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 import app as webhook
 import httpx
 from archive_report import main
+from relay_rehearsal import main as rehearsal_main
 
 TOKEN = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 MT5_ALERT = (b'{"engine":"mt5","symbol":" EURUSD ","action":"buy","volume":1,'
@@ -37,6 +38,15 @@ def quote_ack():
             "otherAmountThreshold": "9887", "swapMode": "ExactIn", "slippageBps": 113,
         },
     }}
+
+
+def simulated_ack(platform):
+    details = ({"mock": True, "symbol": "EURUSD", "action": "buy", "volume": 1,
+                "magic_number": "9223372036854775807"} if platform == "MT5" else
+               {"mock": True, "input_mint": "So11111111111111111111111111111111111111112",
+                "output_mint": TOKEN, "amount": 100000000, "slippage_bps": 113})
+    return {"status": "simulated", "platform": platform,
+            "details": {**details, "comment": "private comment"}}
 
 
 class ArchiveReportTests(unittest.TestCase):
@@ -81,6 +91,57 @@ class ArchiveReportTests(unittest.TestCase):
                 self.assertNotIn("private", output)
                 if saved["platform"] == "MT5":
                     self.assertTrue(report["reconciliation_required"])
+
+    def test_capture_round_trip_for_both_platforms(self):
+        for alert, platform in ((MT5_ALERT, "MT5"), (SOLANA_ALERT, "Solana")):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                alert_file, ack_file = root / "alert.json", root / "simulation.json"
+                alert_file.write_bytes(alert)
+                with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1",
+                                             "WEDGE_ENABLE_SOLANA_QUOTES": "1"}), \
+                        patch.object(webhook, "execute_mt5_order") as mt5, \
+                        patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana, \
+                        patch.object(httpx.HTTPTransport, "handle_request",
+                                     side_effect=AssertionError("network prohibited")), \
+                        patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                                     side_effect=AssertionError("network prohibited")):
+                    self.assertEqual(rehearsal_main(["--in-process", "--capture-alert-file",
+                                                    str(alert_file), "--output-file", str(ack_file)]), 0)
+                mt5.assert_not_called()
+                solana.assert_not_awaited()
+                code, output, error = self.run_report(alert, ack_file.read_bytes())
+                self.assertEqual((code, error), (0, ""))
+                report = json.loads(output)
+                self.assertEqual(report["source"], "saved_acknowledgement_unverified")
+                self.assertEqual(report["status"], "simulated")
+                self.assertEqual(report["platform"], platform)
+                self.assertEqual(report["context_comparison"], {"status": "matched", "mismatched_fields": []})
+                self.assertIn("current_simulation", report["comparison_source"])
+                self.assertNotIn("comment", report["simulated_intent"])
+                self.assertNotIn("reconciliation_required", report)
+
+    def test_simulated_mismatch_and_invalid_acknowledgements(self):
+        for alert, platform, field in (
+            (MT5_ALERT.replace(b'"volume":1', b'"volume":2'), "MT5", "requested_volume"),
+            (SOLANA_ALERT.replace(b"1.139", b"1.129"), "Solana", "slippage_bps"),
+        ):
+            with self.subTest(platform=platform):
+                code, output, error = self.run_report(alert, simulated_ack(platform))
+                self.assertEqual((code, error), (2, ""))
+                self.assertEqual(json.loads(output)["context_comparison"], {
+                    "status": "mismatched", "mismatched_fields": [field]})
+                self.assertNotIn("private", output)
+        invalid = simulated_ack("MT5")
+        invalid["details"]["mock"] = False
+        for alert, ack in ((MT5_ALERT, invalid), (MT5_ALERT, simulated_ack("Solana")),
+                           (SOLANA_ALERT, simulated_ack("MT5")),
+                           (SOLANA_ALERT, b'{"status":"simulated","status":"simulated"}')):
+            with self.subTest(ack=ack):
+                code, output, error = self.run_report(alert, ack)
+                self.assertEqual((code, output), (1, ""))
+                self.assertIn("Archive report failed:", error)
+                self.assertNotIn("private", error)
 
     def test_mismatch_and_invalid_inputs(self):
         for alert, saved, field in (
@@ -153,6 +214,21 @@ class ArchiveReportTests(unittest.TestCase):
         self.assertEqual(report["cases"][1]["report"]["context_comparison"]["mismatched_fields"],
                          ["slippage_bps"])
         self.assertTrue(report["cases"][0]["report"]["reconciliation_required"])
+        self.assertNotIn("private", output)
+
+    def test_batch_mixes_simulated_and_reconciliation_outcomes(self):
+        code, output, error = self.run_batch([
+            ("captured", MT5_ALERT, simulated_ack("MT5")),
+            ("uncertain", MT5_ALERT, mt5_ack()),
+            ("different", SOLANA_ALERT.replace(b"1.139", b"1.129"), simulated_ack("Solana")),
+            ("quoted", SOLANA_ALERT, quote_ack()),
+        ])
+        self.assertEqual((code, error), (2, ""))
+        report = json.loads(output)
+        self.assertEqual(report["counts"], {"matched": 3, "mismatched": 1, "invalid": 0})
+        self.assertEqual([case["report"]["status"] for case in report["cases"]],
+                         ["simulated", "execution_unknown", "simulated", "quote_only"])
+        self.assertTrue(report["cases"][1]["report"]["reconciliation_required"])
         self.assertNotIn("private", output)
 
     def test_batch_exit_codes(self):
