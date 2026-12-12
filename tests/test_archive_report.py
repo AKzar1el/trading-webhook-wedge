@@ -377,6 +377,99 @@ class ArchiveReportTests(unittest.TestCase):
                 main(args)
             self.assertEqual(exc.exception.code, 2)
 
+    def test_require_correlation_is_opt_in_and_reports_missing_metadata(self):
+        entries = [("private-legacy", MT5_ALERT, simulated_ack("MT5")),
+                   ("private-correlated", SOLANA_ALERT, quote_ack())]
+        manifest = [{"name": name, "alert": f"{name}.alert.json",
+                     "ack": f"{name}.ack.json"} for name, _, _ in entries]
+        manifest[1]["correlation"] = {"request_id": "private:id",
+                                      "acknowledgement_id": "private:id"}
+        code, output, error = self.run_batch(
+            entries, manifest, ("--require-clear-review",))
+        self.assertEqual((code, error), (0, ""))
+        self.assertEqual(json.loads(output)["review_queue"], [])
+        for options in ((), ("--review-summary",), ("--review-csv",)):
+            with self.subTest(options=options):
+                code, output, error = self.run_batch(
+                    entries, manifest, ("--require-correlation", *options))
+                self.assertEqual((code, error), (3, ""))
+                if "--review-csv" in options:
+                    rows = list(csv.DictReader(io.StringIO(output)))
+                    self.assertEqual([row["correlation_status"] for row in rows],
+                                     ["not_recorded", "matched"])
+                    self.assertEqual([row["review_reasons"] for row in rows],
+                                     ["correlation_missing", ""])
+                else:
+                    report = json.loads(output)
+                    self.assertEqual(report["counts"],
+                                     {"matched": 2, "mismatched": 0, "invalid": 0})
+                    case = report["cases"][0]
+                    self.assertEqual(case["correlation_status"], "not_recorded")
+                    identity = ({"index": 1} if "--review-summary" in options
+                                else {"name": "private-legacy"})
+                    self.assertEqual(report["review_queue"],
+                                     [{**identity, "reasons": ["correlation_missing"]}])
+                self.assertNotIn("private:id", output)
+                if options:
+                    self.assertNotIn("private-", output)
+        manifest[0]["correlation"] = {"request_id": "private:other",
+                                      "acknowledgement_id": "private:other"}
+        code, output, error = self.run_batch(
+            entries, manifest, ("--require-correlation",))
+        self.assertEqual((code, error), (0, ""))
+        self.assertEqual(json.loads(output)["review_queue"], [])
+
+    def test_require_correlation_preserves_review_and_failure_precedence(self):
+        entries = [("absent", MT5_ALERT, None),
+                   ("unknown", MT5_ALERT, mt5_ack()),
+                   ("different", MT5_ALERT.replace(b'"volume":1', b'"volume":2'),
+                    simulated_ack("MT5")),
+                   ("broken", MT5_ALERT, b"private-invalid")]
+        manifest = [{"name": name, "alert": f"{name}.alert.json",
+                     "ack": None if saved is None else f"{name}.ack.json"}
+                    for name, _, saved in entries]
+        manifest[1]["correlation"] = {"request_id": "private:unknown",
+                                      "acknowledgement_id": "private:unknown"}
+        expected = [
+            ["missing_acknowledgement", "correlation_missing"],
+            ["mt5_reconciliation_required"],
+            ["intent_mismatch", "correlation_missing"],
+            ["invalid_pair", "correlation_missing"],
+        ]
+        for count, exit_code in ((2, 3), (3, 2), (4, 1)):
+            with self.subTest(count=count):
+                code, output, error = self.run_batch(
+                    entries[:count], manifest[:count],
+                    ("--require-correlation", "--review-summary"))
+                self.assertEqual((code, error), (exit_code, ""))
+                report = json.loads(output)
+                self.assertEqual([item["reasons"] for item in report["review_queue"]],
+                                 expected[:count])
+                self.assertEqual([case["correlation_status"] for case in report["cases"]],
+                                 ["not_recorded", "matched", "not_recorded", "not_recorded"][:count])
+                self.assertNotIn("private", output)
+        # Recorded request ID is enough metadata for an explicitly missing response,
+        # but the historical outcome still requires review.
+        manifest[0]["correlation"] = {"request_id": "private:absent"}
+        code, output, error = self.run_batch(
+            entries[:2], manifest[:2], ("--require-correlation", "--review-summary"))
+        self.assertEqual((code, error), (3, ""))
+        report = json.loads(output)
+        self.assertEqual(report["cases"][0]["correlation_status"], "acknowledgement_missing")
+        self.assertEqual(report["review_queue"][0]["reasons"], ["missing_acknowledgement"])
+        code, output, error = self.run_batch(
+            entries[1:2], manifest[1:2], ("--require-correlation",))
+        self.assertEqual((code, error), (3, ""))
+        self.assertEqual(json.loads(output)["review_queue"][0]["reasons"],
+                         ["mt5_reconciliation_required"])
+
+    def test_require_correlation_requires_manifest(self):
+        for args in (["--require-correlation", "ack.json", "alert.json"],
+                     ["--require-correlation", "--missing-ack-alert", "alert.json"]):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                main(args)
+            self.assertEqual(exc.exception.code, 2)
+
     def test_archive_correlation_detects_mispaired_identical_intent(self):
         entries = [
             ("same", MT5_ALERT, simulated_ack("MT5")),

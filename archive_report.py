@@ -203,6 +203,8 @@ def _case_review_reasons(case):
     reasons = _review_reasons(case.get("report", {}), case["status"])
     if "correlation_reused_with" in case:
         reasons.append("correlation_reuse")
+    if case.get("correlation_status") == "not_recorded":
+        reasons.append("correlation_missing")
     return reasons
 
 
@@ -240,6 +242,8 @@ def _review_summary(report, manifest):
                     summary["current_body_error"] = detail["current_body_error"]
         if "correlation_comparison" in detail:
             summary["correlation_status"] = detail["correlation_comparison"]["status"]
+        elif case.get("correlation_status") == "not_recorded":
+            summary["correlation_status"] = "not_recorded"
         if "correlation_reused_with" in case:
             summary["correlation_reused_with"] = case["correlation_reused_with"]
         summaries.append(summary)
@@ -269,7 +273,7 @@ def _write_review_csv(report, stream):
         writer.writerow(row)
 
 
-def report_from_manifest(manifest_file):
+def report_from_manifest(manifest_file, *, require_correlation=False):
     """Reconcile a bounded set of archived records without losing later outcomes."""
     try:
         path = Path(manifest_file).resolve(strict=True)
@@ -311,6 +315,8 @@ def report_from_manifest(manifest_file):
     peers = _correlation_peers(entries)
     for index, entry in enumerate(entries, 1):
         case = {"name": entry["name"]}
+        if require_correlation and "correlation" not in entry:
+            case["correlation_status"] = "not_recorded"
         if index in peers:
             case["correlation_reused_with"] = peers[index]
         try:
@@ -357,12 +363,16 @@ def main(argv=None):
                         help="Review an original alert with no saved acknowledgement (always requires review).")
     parser.add_argument("--require-clear-review", action="store_true",
                         help="Exit 3 for matched intent with outstanding review; preserve exits 1 and 2.")
+    parser.add_argument("--require-correlation", action="store_true",
+                        help="Require recorded manifest correlation metadata and a clear review queue.")
     formats = parser.add_mutually_exclusive_group()
     formats.add_argument("--review-summary", action="store_true",
                          help="Emit outcome metadata without case names or sensitive intent values.")
     formats.add_argument("--review-csv", action="store_true",
                          help="Export redacted manifest cases as spreadsheet-ready CSV.")
     args = parser.parse_args(argv)
+    if args.require_correlation and args.manifest is None:
+        parser.error("--require-correlation requires --manifest")
     if args.review_csv and args.manifest is None:
         parser.error("--review-csv requires --manifest")
     if args.missing_ack_alert is not None:
@@ -382,7 +392,7 @@ def main(argv=None):
         parser.error("provide both ack_file and alert_file, --manifest, or --missing-ack-alert")
     try:
         if args.manifest is not None:
-            report = report_from_manifest(args.manifest)
+            report = report_from_manifest(args.manifest, require_correlation=args.require_correlation)
             status = report["status"]
             needs_review = bool(report["review_queue"])
         else:
@@ -398,7 +408,7 @@ def main(argv=None):
         if args.review_summary:
             report = _review_summary(report, args.manifest is not None)
         print(json.dumps(report, indent=2, allow_nan=False))
-    if args.require_clear_review and status == "matched" and needs_review:
+    if (args.require_clear_review or args.require_correlation) and status == "matched" and needs_review:
         return 3
     return {"matched": 0, "mismatched": 2, "invalid": 1, "needs_review": 3}[status]
 
