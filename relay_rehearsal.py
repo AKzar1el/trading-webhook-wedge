@@ -238,8 +238,43 @@ def _get_probe(client, path, headers=None):
     return body
 
 
-def preflight(client, key):
-    """Check local ingress and simulation configuration using GET requests only."""
+def check_auth_contract(client, key):
+    """Check rejected credentials on safe endpoints with no valid alert payload."""
+    variants = (
+        ("missing key", []),
+        ("wrong key", [("X-Wedge-Key", key + "-invalid")]),
+        ("duplicate key", [("X-Wedge-Key", key), ("X-Wedge-Key", key)]),
+        ("combined key", [("X-Wedge-Key", key + "," + key)]),
+    )
+    checks = 0
+    for method, path in (("GET", "/capabilities"), ("POST", "/webhook/validate"),
+                         ("POST", "/webhook/simulate")):
+        for label, credentials in variants:
+            headers = list(credentials)
+            content = b""
+            if method == "POST":
+                # Invalid UTF-8 cannot become a valid alert even if auth regresses.
+                content = b"\xff"
+                headers.extend((("Content-Type", "application/json"),
+                                ("X-Wedge-Request-ID", uuid4().hex)))
+            stage = f"{method} {path}, {label}"
+            try:
+                response = client.request(method, path, headers=headers, content=content,
+                                          follow_redirects=False)
+                if (response.status_code != 403
+                        or "no-store" not in {part.strip().lower() for part in
+                                              response.headers.get("Cache-Control", "").split(",")}
+                        or response.headers.get_list("X-Wedge-Request-ID")
+                        or _decode_response(response.content) != {"detail": "Invalid X-Wedge-Key."}):
+                    raise RehearsalError(f"{stage}: authentication contract failed.")
+            except (httpx.HTTPError, ValueError, RecursionError):
+                raise RehearsalError(f"{stage}: invalid authentication response.") from None
+            checks += 1
+    return {"status": "passed", "checks": checks}
+
+
+def preflight(client, key, *, check_auth=False):
+    """Check local ingress and simulation configuration; optionally test auth rejection."""
     if not key:
         raise RehearsalError("Set WEDGE_API_KEY to the local server's configured key.")
     if _get_probe(client, "/health") != {"status": "online"}:
@@ -251,8 +286,11 @@ def preflight(client, key):
             or modes["mt5"] not in ("simulated", "live_enabled", "live_unavailable")
             or modes["solana"] not in ("simulated", "quote_only")):
         raise RehearsalError("/capabilities: unexpected adapter modes.")
-    return {"status": "passed" if modes == {"mt5": "simulated", "solana": "simulated"} else "failed",
-            "health": "online", "readiness": "ready", "capabilities": modes}
+    report = {"status": "passed" if modes == {"mt5": "simulated", "solana": "simulated"} else "failed",
+              "health": "online", "readiness": "ready", "capabilities": modes}
+    if check_auth and report["status"] == "passed":
+        report["auth_contract"] = check_auth_contract(client, key)
+    return report
 
 
 def rehearse(client, key, cases=_CASES):
@@ -512,6 +550,8 @@ def main(argv=None):
     parser.add_argument("--port", type=int, help="Local server port (default: 8000).")
     parser.add_argument("--preflight", action="store_true",
                         help="Check liveness, readiness and simulated adapter modes without sending an alert.")
+    parser.add_argument("--check-auth", action="store_true",
+                        help="With --preflight, verify credential rejection on safe endpoints.")
     parser.add_argument("--in-process", action="store_true",
                         help="Exercise the local ASGI app without a server or API key.")
     parser.add_argument("--alert-file", help="Raw JSON alert to validate and simulate.")
@@ -527,6 +567,8 @@ def main(argv=None):
     parser.add_argument("--capture-alert-file", help="Archived raw alert to capture as a simulated acknowledgement.")
     parser.add_argument("--output-file", help="New UTF-8 acknowledgement file (capture mode only).")
     args = parser.parse_args(argv)
+    if args.check_auth and not args.preflight:
+        parser.error("--check-auth requires --preflight")
     if args.junit and not (args.suite_file or args.compare_manifest):
         parser.error("--junit requires --suite-file or --compare-manifest")
     if args.preflight and any(value is not None for value in (
@@ -574,12 +616,12 @@ def main(argv=None):
         if args.preflight:
             if args.in_process:
                 with _in_process_client() as (client, key):
-                    report = preflight(client, key)
+                    report = preflight(client, key, check_auth=args.check_auth)
                 report["transport"] = "in_process"
             else:
                 with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=5.0,
                                   follow_redirects=False, trust_env=False) as client:
-                    report = preflight(client, os.getenv("WEDGE_API_KEY", ""))
+                    report = preflight(client, os.getenv("WEDGE_API_KEY", ""), check_auth=args.check_auth)
                 report["transport"] = "local_http"
             print(json.dumps(report, indent=2))
             return 0 if report["status"] == "passed" else 1

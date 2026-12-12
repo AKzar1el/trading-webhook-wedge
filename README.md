@@ -115,6 +115,24 @@ This GET-only check verifies `/health`, `/ready`, and authenticated `/capabiliti
 
 To check the bundled application without running a server or configuring a key, use `python relay_rehearsal.py --preflight --in-process`. This checks disposable simulation configuration, not the configuration of a separately running server. Neither mode checks provider connectivity, verifies execution readiness, or guarantees that configuration will remain unchanged. The command cannot be combined with alert, suite, or capture fixtures.
 
+To verify the fail-closed authentication contract before rehearsing alerts, add:
+
+```bash
+python relay_rehearsal.py --preflight --check-auth
+python relay_rehearsal.py --in-process --preflight --check-auth
+```
+
+The first command targets your existing loopback server and requires its configured key;
+the second uses the disposable in-process app and needs no key or server. After a successful
+simulation-mode preflight, the check requires HTTP 403, the documented redacted error,
+`Cache-Control: no-store`, and no echoed correlation ID for missing, wrong, repeated,
+and comma-combined keys on `/capabilities`, `/webhook/validate`, and `/webhook/simulate`.
+The POST checks use intentionally invalid UTF-8 rather than an alert, so even an authentication
+regression cannot turn these probes into valid orders. A successful report adds
+`"auth_contract": {"status": "passed", "checks": 12}`; a failed check exits 1 with a
+redacted route/credential-variant diagnostic. No ordinary webhook, adapter, notification,
+or quote request is involved. Plain `--preflight` remains GET-only and unchanged.
+
 ### Run the local relay rehearsal
 
 For a one-command check of the actual local HTTP integration, run after installing the dependencies:
@@ -123,7 +141,7 @@ For a one-command check of the actual local HTTP integration, run after installi
 python local_relay_smoke.py
 ```
 
-This starts a disposable Uvicorn server on an OS-assigned loopback port, runs the actual rehearsal CLI preflight and all six checked-in example cases over HTTP, and shuts the server down. It uses a fresh temporary key and disables live execution, quotes, notifications and outbound HTTP from the server. No existing server or configured key is required. Exit 0 confirms the preflight and all six cases passed; exit 1 indicates a failed smoke check. CI runs this separately from the mocked/ASGI unit tests on Linux and Windows. It verifies the local HTTP path, not production relay routing or broker connectivity.
+This starts a disposable Uvicorn server on an OS-assigned loopback port, runs the actual rehearsal CLI preflight (including all 12 authentication rejection checks) and all six checked-in example cases over HTTP, and shuts the server down. It uses a fresh temporary key and disables live execution, quotes, notifications and outbound HTTP from the server. No existing server or configured key is required. Exit 0 confirms the preflight and all six cases passed; exit 1 indicates a failed smoke check. CI runs this separately from the mocked/ASGI unit tests on Linux and Windows. It verifies the local HTTP path, not production relay routing or broker connectivity.
 
 To rehearse your own [relay regression suite](#run-a-reusable-relay-regression-suite) over the same disposable HTTP transport, without starting a server or configuring a key:
 
