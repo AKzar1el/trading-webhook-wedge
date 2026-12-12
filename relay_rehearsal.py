@@ -563,7 +563,7 @@ def main(argv=None):
                         help="Preview raw alert intent or rejection (in-process only; repeat for a batch).")
     parser.add_argument("--compare-alert-files", nargs=2, metavar=("BEFORE", "AFTER"),
                         help="Compare normalized intent for two raw alerts (in-process only).")
-    parser.add_argument("--compare-manifest", help="Compare a JSON manifest of before/after alert pairs (in-process only).")
+    parser.add_argument("--compare-manifest", help="Compare before/after alert pairs (in-process or explicit loopback port).")
     parser.add_argument("--capture-alert-file", help="Archived raw alert to capture as a simulated acknowledgement.")
     parser.add_argument("--output-file", help="New UTF-8 acknowledgement file (capture mode only).")
     args = parser.parse_args(argv)
@@ -576,8 +576,8 @@ def main(argv=None):
             args.inspect_alert_file, args.compare_alert_files, args.output_file)):
         parser.error("--preflight cannot be combined with alert, suite, inspection, comparison or capture fixtures")
     if args.compare_manifest is not None:
-        if not args.in_process:
-            parser.error("--compare-manifest requires --in-process")
+        if not args.in_process and args.port is None:
+            parser.error("--compare-manifest requires --in-process or an explicit loopback --port")
         if args.preflight or any(value is not None for value in (
                 args.alert_file, args.expect_file, args.suite_file, args.inspect_alert_file,
                 args.compare_alert_files, args.capture_alert_file, args.output_file)):
@@ -627,8 +627,17 @@ def main(argv=None):
             return 0 if report["status"] == "passed" else 1
         if args.compare_manifest is not None:
             root, entries = load_comparison_manifest(args.compare_manifest)
-            with _in_process_client() as (client, key):
-                report = compare_manifest(client, key, root, entries)
+            if args.in_process:
+                with _in_process_client() as (client, key):
+                    report = compare_manifest(client, key, root, entries)
+            else:
+                key = os.getenv("WEDGE_API_KEY", "")
+                with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=5.0,
+                                  follow_redirects=False, trust_env=False) as client:
+                    if preflight(client, key)["status"] != "passed":
+                        raise RehearsalError("Comparison requires both adapters in simulation mode.")
+                    report = compare_manifest(client, key, root, entries)
+                report["transport"] = "local_http"
             print(comparison_junit_report(report) if args.junit else json.dumps(report, indent=2, allow_nan=False))
             return {"matched": 0, "mismatched": 2, "needs_review": 1}[report["status"]]
         if args.compare_alert_files is not None:

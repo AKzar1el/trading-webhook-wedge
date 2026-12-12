@@ -228,6 +228,15 @@ python relay_rehearsal.py --in-process --compare-manifest comparison.json --juni
 
 The JUnit report contains one numbered test case per pair: matched pairs pass, intent mismatches are failures, and rejected or unreadable pairs are errors. An invalid manifest produces one setup error. The same exit codes (0, 2, and 1) apply; the XML contains no alert values, fixture paths, request IDs, or raw diagnostics. Use the existing JSON report privately to investigate failures. The command remains in-process and does not execute trades or request quotes.
 
+To check the same migration over real loopback HTTP without configuring a key or starting a server, use the disposable smoke runner:
+
+```bash
+python local_relay_smoke.py --compare-manifest examples/relay/comparison.json
+python local_relay_smoke.py --compare-manifest examples/relay/comparison.json --junit > migration-http.xml
+```
+
+The runner starts an isolated loopback server, disables execution, quotes and notifications, verifies all 12 authentication checks, and compares each pair through the actual HTTP simulation route. The JSON report adds `transport: local_http` and `preflight: passed` to the redacted comparison results. JUnit retains the same numbered pair outcomes; setup failures produce a setup error. Exit 0 means all pairs matched, 2 means intent changed without review failures, and 1 means at least one pair needs review or setup failed. The synthetic manifest intentionally exits 1. This is a local HTTP contract test, not production relay routing or execution readiness. For an already-running trusted loopback Wedge with both adapters simulated, you can also use `python relay_rehearsal.py --port 8000 --compare-manifest comparison.json` with its configured key; it requires an explicit port and successful simulation preflight.
+
 To regression-test your own relay alert, save its original JSON body in `alert.json` and the independently expected normalized intent in `expected.json`. For example, `alert.json`:
 
 ```json

@@ -222,6 +222,38 @@ class RelayComparisonTests(unittest.TestCase):
                         self.assertEqual(main(["--in-process", "--compare-manifest", str(manifest)]), 1)
                     client.assert_not_called()
 
+    def test_loopback_comparison_refuses_non_simulated_preflight(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "alert.json").write_text(
+                '{"engine":"mt5","symbol":"EURUSD","action":"buy","volume":1}', encoding="utf-8")
+            manifest = root / "comparison.json"
+            manifest.write_text('[{"before":"alert.json","after":"alert.json"}]', encoding="utf-8")
+            for modes in ({"mt5": "live_enabled", "solana": "simulated"},
+                          {"mt5": "simulated", "solana": "quote_only"},
+                          {"mt5": "live_unavailable", "solana": "simulated"}):
+                with self.subTest(modes=modes):
+                    requests = []
+                    def handle(request):
+                        requests.append((request.method, request.url.path))
+                        body = {"/health": {"status": "online"}, "/ready": {"status": "ready"},
+                                "/capabilities": modes}[request.url.path]
+                        return httpx.Response(200, json=body, headers={"Cache-Control": "no-store"})
+
+                    client = httpx.Client(base_url="http://127.0.0.1:8000",
+                                          transport=httpx.MockTransport(handle))
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with patch("relay_rehearsal.httpx.Client", return_value=client), \
+                            patch.dict(os.environ, {"WEDGE_API_KEY": "private-key"}), \
+                            redirect_stdout(stdout), redirect_stderr(stderr):
+                        code = main(["--port", "8000", "--compare-manifest", str(manifest)])
+                    self.assertEqual(code, 1)
+                    self.assertEqual(requests, [("GET", "/health"), ("GET", "/ready"),
+                                                ("GET", "/capabilities")])
+                    self.assertEqual(stdout.getvalue(), "")
+                    self.assertIn("simulation", stderr.getvalue().lower())
+                    self.assertNotIn("private-key", stderr.getvalue())
+
     def test_comparison_manifest_requires_exclusive_offline_mode(self):
         for args in (
             ["--compare-manifest", "m"],

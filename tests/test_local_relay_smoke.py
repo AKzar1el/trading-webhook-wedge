@@ -84,6 +84,64 @@ class LocalRelaySmokeTests(unittest.TestCase):
         self.assertIsNotNone(report.find("testcase/error"))
         self.assertNotIn("private-case-name", result.stdout + result.stderr)
 
+    def test_disposable_http_migration_comparison(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            valid = b'{"engine":"mt5","symbol":"PRIVATE-SYMBOL","action":"buy","volume":1}'
+            (root / "private-valid.json").write_bytes(valid)
+            (root / "private-changed.json").write_bytes(valid.replace(b'"volume":1', b'"volume":2'))
+            (root / "private-rejected.json").write_bytes(b'{"engine":"mt5","engine":"private"}')
+            manifest = root / "private-manifest.json"
+            entries = [{"before": "private-valid.json", "after": name} for name in (
+                "private-valid.json", "private-changed.json", "private-rejected.json",
+                "private-missing.json",
+            )]
+
+            def run(subset, *args):
+                manifest.write_text(json.dumps(subset), encoding="utf-8")
+                original = {p.name: p.read_bytes() for p in root.iterdir()}
+                result = subprocess.run(
+                    [sys.executable, "-B", str(ROOT / "local_relay_smoke.py"),
+                     "--compare-manifest", manifest.name, *args], cwd=root,
+                    capture_output=True, text=True, timeout=60, check=False,
+                    env={**os.environ, "WEDGE_API_KEY": "private-test-key",
+                         "WEDGE_ENABLE_LIVE_MT5": "1", "WEDGE_ENABLE_SOLANA_QUOTES": "1"},
+                )
+                self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, original)
+                for private in ("private-symbol", "private-manifest", "private-valid",
+                                "private-changed", "private-rejected", "private-missing",
+                                "private-test-key"):
+                    self.assertNotIn(private, (result.stdout + result.stderr).lower())
+                return result
+
+            for subset, code, counts in (
+                (entries[:1], 0, (1, 0, 0)),
+                (entries[:2], 2, (1, 1, 0)),
+                (entries, 1, (1, 1, 2)),
+            ):
+                with self.subTest(code=code):
+                    result = run(subset)
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    report = json.loads(result.stdout)
+                    self.assertEqual(report["transport"], "local_http")
+                    self.assertEqual(report["preflight"], "passed")
+                    self.assertEqual(report["counts"], dict(zip(
+                        ("matched", "mismatched", "needs_review"), counts)))
+                    self.assertEqual(len(report["pairs"]), len(subset))
+                    if len(subset) >= 2:
+                        self.assertEqual(report["pairs"][1]["mismatched_fields"], ["volume"])
+
+            result = run(entries, "--junit")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            suite = ET.fromstring(result.stdout)
+            self.assertEqual((suite.get("tests"), suite.get("failures"), suite.get("errors")),
+                             ("4", "1", "2"))
+            result = run([], "--junit")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            suite = ET.fromstring(result.stdout)
+            self.assertEqual(suite.find("testcase").get("name"), "comparison-setup")
+            self.assertIsNotNone(suite.find("testcase/error"))
+
     def test_builtin_suite_junit_reports_six_passed_cases(self):
         result = subprocess.run(
             [sys.executable, "-B", str(ROOT / "local_relay_smoke.py"), "--junit"],
