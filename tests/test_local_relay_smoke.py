@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
@@ -13,12 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class LocalRelaySmokeTests(unittest.TestCase):
-    def run_suite(self, directory, entries):
+    def run_suite(self, directory, entries, *args):
         root = Path(directory)
         (root / "suite.json").write_text(json.dumps(entries), encoding="utf-8")
         return subprocess.run(
             [sys.executable, "-B", str(ROOT / "local_relay_smoke.py"),
-             "--suite-file", "suite.json"], cwd=root,
+             "--suite-file", "suite.json", *args], cwd=root,
             capture_output=True, text=True, timeout=60, check=False,
             env={**os.environ, "WEDGE_API_KEY": "private-test-key",
                  "WEDGE_ENABLE_LIVE_MT5": "1", "WEDGE_ENABLE_SOLANA_QUOTES": "1"},
@@ -56,12 +57,44 @@ class LocalRelaySmokeTests(unittest.TestCase):
             for private in ("private-case-name", "PRIVATE_SYMBOL", "EURUSD", "private-test-key"):
                 self.assertNotIn(private, result.stdout + result.stderr)
 
+            result = self.run_suite(directory, [passing, failing], "--junit")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            report = ET.fromstring(result.stdout)
+            self.assertEqual((report.get("tests"), report.get("failures"), report.get("errors")),
+                             ("2", "1", "0"))
+            cases = report.findall("testcase")
+            self.assertEqual([case.get("name") for case in cases], ["case-01", "case-02"])
+            self.assertIsNone(cases[0].find("failure"))
+            self.assertIsNotNone(cases[1].find("failure"))
+            for private in ("private-case-name", "PRIVATE_SYMBOL", "EURUSD", "private-test-key"):
+                self.assertNotIn(private, result.stdout + result.stderr)
+
     def test_invalid_suite_exits_nonzero_without_leaking_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
             result = self.run_suite(directory, [{"name": "private-case-name"}])
         self.assertEqual(result.returncode, 1)
         self.assertIn("suite", result.stderr.lower())
         self.assertNotIn("private-case-name", result.stdout + result.stderr)
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_suite(directory, [{"name": "private-case-name"}], "--junit")
+        self.assertEqual(result.returncode, 1)
+        report = ET.fromstring(result.stdout)
+        self.assertEqual((report.get("tests"), report.get("failures"), report.get("errors")),
+                         ("1", "0", "1"))
+        self.assertIsNotNone(report.find("testcase/error"))
+        self.assertNotIn("private-case-name", result.stdout + result.stderr)
+
+    def test_builtin_suite_junit_reports_six_passed_cases(self):
+        result = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "local_relay_smoke.py"), "--junit"],
+            cwd=ROOT, capture_output=True, text=True, timeout=60, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = ET.fromstring(result.stdout)
+        self.assertEqual((report.get("tests"), report.get("failures"), report.get("errors")),
+                         ("6", "0", "0"))
+        self.assertEqual(len(report.findall("testcase")), 6)
+        self.assertNotIn("EURUSD", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

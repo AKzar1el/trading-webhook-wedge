@@ -133,6 +133,14 @@ python local_relay_smoke.py --suite-file fixtures/suite.json
 
 The manifest and its relative fixtures follow the same rules as `relay_rehearsal.py --suite-file`. All cases are checked through the actual local HTTP client. The JSON summary reports `suite_passed`, `suite_failed` and one-based `failed_cases` positions in manifest order, without fixture names, alert values, correlation IDs or keys. Exit 0 means every case passed; exit 1 means a mismatch or setup failure. For private fixture diagnostics, use `relay_rehearsal.py --in-process --suite-file fixtures/suite.json`. Neither workflow submits a trade or contacts a quote provider.
 
+To publish redacted case outcomes to a CI test-report collector without managing a server:
+
+```bash
+python local_relay_smoke.py --suite-file fixtures/suite.json --junit > relay-results.xml
+```
+
+Omit `--suite-file` to report the six built-in cases. The XML uses numbered case positions in manifest order, includes failures for mismatched expectations and a setup error if the smoke check cannot run, and omits fixture names, request IDs, alert values and credentials. Exit codes and offline safety guards are unchanged. Rerun without `--junit` for the JSON summary; use the private in-process rehearsal for case diagnostics. Keep any CI diagnostic logs private.
+
 With the server running on `127.0.0.1` and the same `WEDGE_API_KEY` set in a second shell, run:
 
 ```bash

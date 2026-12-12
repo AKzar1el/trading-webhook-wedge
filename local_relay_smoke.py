@@ -15,6 +15,8 @@ from unittest.mock import patch
 import httpx
 import uvicorn
 
+from relay_rehearsal import junit_report
+
 
 ROOT = Path(__file__).resolve().parent
 
@@ -53,6 +55,17 @@ def summarize_suite(suite):
         raise RuntimeError("Inconsistent local relay suite counts.")
     return {"status": status, "transport": "local_http", "preflight": "passed",
             "suite_passed": passed, "suite_failed": len(failed), "failed_cases": failed}
+
+
+def smoke_junit(summary):
+    """Use the shared redacted JUnit format for verified loopback cases."""
+    failed = set(summary.get("failed_cases", ()))
+    total = summary["suite_passed"] + summary["suite_failed"]
+    return junit_report({
+        "failed": summary["suite_failed"],
+        "alerts": [{"status": "failed" if index in failed else "passed"}
+                   for index in range(1, total + 1)],
+    })
 
 
 def smoke(suite_file=None):
@@ -135,15 +148,19 @@ def smoke(suite_file=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite-file", help="Custom relay suite manifest (default: built-in examples).")
+    parser.add_argument("--junit", action="store_true",
+                        help="Emit a redacted JUnit XML report instead of JSON.")
     args = parser.parse_args(argv)
     try:
         report = smoke(args.suite_file)
-        print(json.dumps(report, indent=2))
+        print(smoke_junit(report) if args.junit else json.dumps(report, indent=2))
         return 0 if report["status"] == "passed" else 1
     except (RuntimeError, AssertionError, OSError, ValueError, subprocess.SubprocessError) as exc:
         # Diagnostics contain no alert contents or configured credentials.
         diagnostic = str(exc) if type(exc) is RuntimeError else type(exc).__name__
         print(f"Local relay smoke failed: {diagnostic}", file=sys.stderr)
+        if args.junit:
+            print(junit_report())
         return 1
 
 
