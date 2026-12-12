@@ -43,12 +43,23 @@ _CASES = (
 _MAX_FIXTURE_BYTES = 16 * 1024
 _MAX_SUITE_CASES = 32
 _CASE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+_BODY_ERRORS = {
+    "invalid_utf8": "Webhook body must be UTF-8 JSON without a BOM.",
+    "json_depth": "Webhook JSON exceeds 64 nesting levels.",
+    "integer_digits": "Webhook JSON exceeds the integer digit limit.",
+}
 
 
 @dataclass(frozen=True)
 class RejectedAlert:
     payload: bytes
     issues: Counter
+
+
+@dataclass(frozen=True)
+class RejectedBody:
+    payload: bytes
+    reason: str
 
 
 def _issue_keys(issues, *, response=False):
@@ -96,8 +107,13 @@ def load_custom_case(alert_file, expect_file):
         raise RehearsalError("Expectation file must contain unambiguous UTF-8 JSON.") from None
     if isinstance(expected, dict) and set(expected) == {"issues"}:
         return RejectedAlert(payload, _issue_keys(expected["issues"]))
+    if isinstance(expected, dict) and set(expected) == {"body_error"}:
+        reason = expected["body_error"]
+        if not isinstance(reason, str) or reason not in _BODY_ERRORS:
+            raise RehearsalError("Unknown HTTP 400 body error expectation.")
+        return RejectedBody(payload, reason)
     if not isinstance(expected, dict) or set(expected) != {"platform", "details"}:
-        raise RehearsalError("Expectation must contain platform and details, or issues for HTTP 422.")
+        raise RehearsalError("Expectation must contain platform and details, issues for HTTP 422, or body_error for HTTP 400.")
     platform, details = expected["platform"], expected["details"]
     template = next((fields for _, name, fields in _CASES if name == platform), None)
     if template is None or not isinstance(details, dict) or set(details) != set(template):
@@ -248,6 +264,14 @@ def rehearse(client, key, cases=_CASES):
         request_id = f"rehearsal-{uuid4().hex}"
         headers = {"X-Wedge-Key": key, "X-Wedge-Request-ID": request_id,
                    "Content-Type": "application/json"}
+        if isinstance(case, RejectedBody):
+            for path in ("/webhook/validate", "/webhook/simulate"):
+                body = _post(client, path, case.payload, headers, "body rejection", expected_status=400)
+                if body != {"detail": _BODY_ERRORS[case.reason]}:
+                    raise RehearsalError(f"{path}: body rejection reason mismatch.")
+            results.append({"request_id": request_id, "status": "rejected", "http_status": 400,
+                            "body_error": case.reason})
+            continue
         if isinstance(case, RejectedAlert):
             for path in ("/webhook/validate", "/webhook/simulate"):
                 body = _post(client, path, case.payload, headers, "rejection", expected_status=422)

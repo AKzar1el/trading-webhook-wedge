@@ -23,5 +23,10 @@
     "name": "fractional-raw-amount",
     "alert": "fractional-raw-amount.json",
     "expect": "fractional-raw-amount.expected.json"
+  },
+  {
+    "name": "json-depth",
+    "alert": "json-depth.json",
+    "expect": "json-depth.expected.json"
   }
 ]

@@ -202,7 +202,15 @@ To rehearse a relay's handling of invalid alerts, use the same command with an e
 {"issues":[{"loc":["body"],"type":"duplicate_json_key"}]}
 ```
 
-Both safe endpoints must return HTTP 422 with the expected issue locations and error codes, including the number of occurrences, and echo the request ID. The client ignores issue order and human-readable message wording. A successful rehearsal reports `status: rejected`, `http_status: 422`, and the issue count for that alert within an overall `status: passed` report. An unexpected acceptance, different error, missing correlation ID, or mismatched issues exits 1 without printing the response body. This mode tests payload-validation errors only, not authentication, transport, or provider failures.
+Both safe endpoints must return HTTP 422 with the expected issue locations and error codes, including the number of occurrences, and echo the request ID. The client ignores issue order and human-readable message wording. A successful rehearsal reports `status: rejected`, `http_status: 422`, and the issue count for that alert within an overall `status: passed` report. An unexpected acceptance, different error, missing correlation ID, or mismatched issues exits 1 without printing the response body. This expectation tests HTTP 422 payload-validation issues, not authentication, transport, or provider failures.
+
+To assert a pre-parse HTTP 400 body rejection instead, use an expectation such as:
+
+```json
+{"body_error":"json_depth"}
+```
+
+Supported reasons are `invalid_utf8` (invalid UTF-8, BOM or raw NUL), `json_depth` (more than 64 nested objects or arrays), and `integer_digits` (an integer literal over 640 digits). Both safe endpoints must return HTTP 400, the exact corresponding Wedge error body, and the original correlation ID. A successful check reports the stable `body_error` reason without echoing the rejected body. These expectations work for individual fixtures and reusable suites, including JUnit output. They do not test transport framing, authentication or provider failures; malformed JSON syntax may instead be a 422 validation issue.
 
 ### Run a reusable relay regression suite
 
@@ -212,7 +220,7 @@ Start with the checked-in [example suite](examples/relay/suite.json), using the 
 python relay_rehearsal.py --in-process --suite-file examples/relay/suite.json
 ```
 
-The expected result is `status: passed`, `passed: 5`, `failed: 0`: three simulated acknowledgements (MT5 normalization and lossless magic number, Solana buy and sell mint direction with exact slippage conversion) and two expected rejections (duplicate members and fractional raw amounts). No API key, server, broker, wallet, or external network is needed. Copy the whole `examples/relay/` directory to create your own regression suite; preserve raw alert bytes, adjust the independently expected outcomes, and keep credentials out of the fixtures. The intentionally invalid duplicate-member fixture is raw input, not a JSON document to reformat.
+The expected result is `status: passed`, `passed: 6`, `failed: 0`: three simulated acknowledgements (MT5 normalization and lossless magic number, Solana buy and sell mint direction with exact slippage conversion) and three expected rejections (duplicate members, fractional raw amounts, and excessive JSON nesting). No API key, server, broker, wallet, or external network is needed. Copy the whole `examples/relay/` directory to create your own regression suite; preserve raw alert bytes, adjust the independently expected outcomes, and keep credentials out of the fixtures. The intentionally invalid duplicate-member fixture is raw input, not a JSON document to reformat.
 
 When maintaining several alert templates, save their raw alert and expectation files together and create a manifest such as `fixtures/suite.json`:
 
@@ -230,7 +238,7 @@ python relay_rehearsal.py --suite-file fixtures/suite.json
 python relay_rehearsal.py --in-process --suite-file fixtures/suite.json
 ```
 
-Each expectation uses the same normalized-intent or HTTP 422 issue format documented above. A suite contains 1 to 32 cases, with unique non-secret names (1 to 64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit). Fixture paths must be relative to the manifest's directory and resolve to files within it. The manifest and each fixture are limited to 16 KiB. All fixtures are loaded and checked before any requests; invalid configuration exits 1 with a redacted diagnostic.
+Each expectation uses the same normalized-intent, HTTP 422 issue, or HTTP 400 body-error format documented above. A suite contains 1 to 32 cases, with unique non-secret names (1 to 64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit). Fixture paths must be relative to the manifest's directory and resolve to files within it. The manifest and each fixture are limited to 16 KiB. All fixtures are loaded and checked before any requests; invalid configuration exits 1 with a redacted diagnostic.
 
 The JSON report includes the overall `status`, counts of `passed` and `failed` cases, and the named `alerts` in manifest order. A verified rejection counts as a pass. Failed checks identify the case and redacted reason, and subsequent cases still run. Exit 0 means every case matched its expectation; exit 1 means at least one failed. The suite cannot be combined with the single-fixture options. Like the individual rehearsal, it sends only local validation and simulation requests, never dispatches an order, contacts a quote provider or sends a notification. Keep keys and sensitive payloads out of committed fixtures. Relay checks reject ambiguous JSON responses (including duplicate members, non-UTF-8 encodings, non-finite numbers, or excessive JSON nesting or integer lengths) rather than reporting a false pass.
 

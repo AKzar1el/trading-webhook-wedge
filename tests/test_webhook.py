@@ -763,13 +763,15 @@ class WebhookTests(unittest.TestCase):
             self.assertEqual(main(["--in-process", "--suite-file", str(suite)]), 0)
             report = json.loads(stdout.getvalue())
             self.assertEqual((report["status"], report["passed"], report["failed"]),
-                             ("passed", 5, 0))
+                             ("passed", 6, 0))
             self.assertEqual(report["transport"], "in_process")
             self.assertEqual([(a["case"], a["status"]) for a in report["alerts"]], [
                 ("mt5-normalized", "simulated"), ("solana-buy", "simulated"),
                 ("solana-sell", "simulated"), ("duplicate-member", "rejected"),
-                ("fractional-raw-amount", "rejected"),
+                ("fractional-raw-amount", "rejected"), ("json-depth", "rejected"),
             ])
+            self.assertEqual(report["alerts"][-1]["http_status"], 400)
+            self.assertEqual(report["alerts"][-1]["body_error"], "json_depth")
             mt5.assert_not_called()
             solana.assert_not_awaited()
         self.notification.assert_not_awaited()
@@ -785,8 +787,8 @@ class WebhookTests(unittest.TestCase):
             self.assertEqual(main(["--in-process", "--suite-file", str(suite), "--junit"]), 0)
             report = ET.fromstring(stdout.getvalue())
             self.assertEqual((report.get("tests"), report.get("failures"), report.get("errors")),
-                             ("5", "0", "0"))
-            self.assertEqual(len(report.findall("testcase")), 5)
+                             ("6", "0", "0"))
+            self.assertEqual(len(report.findall("testcase")), 6)
             self.assertFalse(report.findall(".//failure"))
             mt5.assert_not_called()
             solana.assert_not_awaited()
