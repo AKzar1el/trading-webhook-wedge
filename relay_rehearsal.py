@@ -15,7 +15,8 @@ from xml.etree import ElementTree as ET
 
 import httpx
 
-from json_limits import decode_json_wire_text
+from json_limits import (decode_json_wire_text, exceeds_json_depth,
+                         exceeds_json_integer_digits)
 
 
 class RehearsalError(RuntimeError):
@@ -161,6 +162,23 @@ def load_suite(suite_file):
     return cases
 
 
+def _finite_response_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("Non-finite JSON number.")
+    return number
+
+
+def _decode_response(content):
+    # Match the ingress JSON rules instead of silently accepting the last
+    # duplicate member or a non-UTF-8/non-finite acknowledgement.
+    text = decode_json_wire_text(content)
+    if exceeds_json_depth(text, 64) or exceeds_json_integer_digits(text, 640):
+        raise ValueError("JSON response exceeds structural limits.")
+    return json.loads(text, object_pairs_hook=_unique_object,
+                      parse_float=_finite_response_float, parse_constant=_finite_response_float)
+
+
 def _post_result(client, path, payload, headers, engine, expected_statuses):
     stage = f"{engine} {path}"
     try:
@@ -172,8 +190,8 @@ def _post_result(client, path, payload, headers, engine, expected_statuses):
     if response.headers.get_list("X-Wedge-Request-ID") != [headers["X-Wedge-Request-ID"]]:
         raise RehearsalError(f"{stage}: missing or mismatched correlation ID.")
     try:
-        body = response.json()
-    except ValueError:
+        body = _decode_response(response.content)
+    except (ValueError, RecursionError):
         raise RehearsalError(f"{stage}: invalid JSON acknowledgement.") from None
     if not isinstance(body, dict):
         raise RehearsalError(f"{stage}: expected a JSON object.")
@@ -196,7 +214,7 @@ def _get_probe(client, path, headers=None):
                           response.headers.get("Cache-Control", "").split(",")}:
         raise RehearsalError(f"{path}: missing no-store cache policy.")
     try:
-        body = json.loads(decode_json_wire_text(response.content), object_pairs_hook=_unique_object)
+        body = _decode_response(response.content)
     except (ValueError, RecursionError):
         raise RehearsalError(f"{path}: invalid JSON probe response.") from None
     if not isinstance(body, dict):
