@@ -1,3 +1,4 @@
+import csv
 import io
 import json
 import os
@@ -325,6 +326,56 @@ class ArchiveReportTests(unittest.TestCase):
             async_http.assert_not_called()
             self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
             return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_review_csv_preserves_case_order_reasons_and_redaction(self):
+        entries = [
+            ("private-unknown", MT5_ALERT, mt5_ack()),
+            ("private-missing", SOLANA_ALERT, None),
+            ("private-different", MT5_ALERT.replace(b'"volume":1', b'"volume":2'),
+             simulated_ack("MT5")),
+            ("private-invalid", MT5_ALERT, b"private-invalid"),
+            ("private-clean", SOLANA_ALERT, quote_ack()),
+        ]
+        manifest = [{"name": name, "alert": f"{name}.alert.json",
+                     "ack": None if saved is None else f"{name}.ack.json"}
+                    for name, _, saved in entries]
+        manifest[0]["correlation"] = {"request_id": "private-id", "acknowledgement_id": "private-id"}
+        manifest[1]["correlation"] = {"request_id": "private-id"}
+        code, output, error = self.run_batch(entries, manifest, ("--review-csv", "--require-clear-review"))
+        self.assertEqual((code, error), (1, ""))
+        rows = list(csv.DictReader(io.StringIO(output)))
+        self.assertEqual([row["index"] for row in rows], ["1", "2", "3", "4", "5"])
+        self.assertEqual([row["status"] for row in rows],
+                         ["matched", "missing_acknowledgement", "mismatched", "invalid", "matched"])
+        self.assertEqual(rows[0]["review_reasons"], "mt5_reconciliation_required;correlation_reuse")
+        self.assertEqual(rows[0]["correlation_reused_with"], "2")
+        self.assertEqual(rows[1]["review_reasons"], "missing_acknowledgement;correlation_reuse")
+        self.assertEqual(rows[1]["historical_outcome"], "unknown")
+        self.assertEqual(rows[1]["correlation_status"], "acknowledgement_missing")
+        self.assertEqual(rows[2]["review_reasons"], "intent_mismatch")
+        self.assertEqual(rows[3]["review_reasons"], "invalid_pair")
+        self.assertEqual(rows[4]["review_reasons"], "")
+        for value in ("private", TOKEN, "EURUSD", "9223372036854775807"):
+            self.assertNotIn(value, output)
+
+    def test_review_csv_exit_codes_and_option_scope(self):
+        for alert, saved, options, expected in (
+            (MT5_ALERT, simulated_ack("MT5"), (), 0),
+            (MT5_ALERT, mt5_ack(), ("--require-clear-review",), 3),
+            (MT5_ALERT, None, (), 3),
+            (MT5_ALERT.replace(b'"volume":1', b'"volume":2'), simulated_ack("MT5"), (), 2),
+        ):
+            with self.subTest(expected=expected):
+                code, output, error = self.run_batch([("case", alert, saved)],
+                    options=("--review-csv", *options))
+                self.assertEqual((code, error), (expected, ""))
+                self.assertEqual(len(list(csv.DictReader(io.StringIO(output)))), 1)
+        for args in (["--review-csv", "ack.json", "alert.json"],
+                     ["--review-csv", "--missing-ack-alert", "alert.json"],
+                     ["--review-csv", "--review-summary", "--manifest", "archive.json"]):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                main(args)
+            self.assertEqual(exc.exception.code, 2)
 
     def test_archive_correlation_detects_mispaired_identical_intent(self):
         entries = [

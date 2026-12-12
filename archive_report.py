@@ -1,6 +1,7 @@
 """Review archived raw alerts and saved or missing acknowledgements, offline."""
 
 import argparse
+import csv
 import json
 import re
 import sys
@@ -251,6 +252,23 @@ def _review_summary(report, manifest):
                     "a match does not establish execution or authorize retry."}
 
 
+def _write_review_csv(report, stream):
+    """Export only the same allowlisted outcome metadata as the redacted summary."""
+    summary = _review_summary(report, manifest=True)
+    reasons = {item["index"]: item["reasons"] for item in summary["review_queue"]}
+    columns = ("index", "status", "platform", "acknowledgement_status",
+               "historical_outcome", "current_status", "current_http_status",
+               "saved_body_error", "current_body_error", "correlation_status",
+               "correlation_reused_with", "mismatched_fields", "review_reasons")
+    writer = csv.DictWriter(stream, fieldnames=columns, lineterminator="\n")
+    writer.writeheader()
+    for case in summary["cases"]:
+        row = dict(case, review_reasons=reasons.get(case["index"], []))
+        for field in ("correlation_reused_with", "mismatched_fields", "review_reasons"):
+            row[field] = ";".join(str(value) for value in (row.get(field) or []))
+        writer.writerow(row)
+
+
 def report_from_manifest(manifest_file):
     """Reconcile a bounded set of archived records without losing later outcomes."""
     try:
@@ -339,9 +357,14 @@ def main(argv=None):
                         help="Review an original alert with no saved acknowledgement (always requires review).")
     parser.add_argument("--require-clear-review", action="store_true",
                         help="Exit 3 for matched intent with outstanding review; preserve exits 1 and 2.")
-    parser.add_argument("--review-summary", action="store_true",
-                        help="Emit outcome metadata without case names or sensitive intent values.")
+    formats = parser.add_mutually_exclusive_group()
+    formats.add_argument("--review-summary", action="store_true",
+                         help="Emit outcome metadata without case names or sensitive intent values.")
+    formats.add_argument("--review-csv", action="store_true",
+                         help="Export redacted manifest cases as spreadsheet-ready CSV.")
     args = parser.parse_args(argv)
+    if args.review_csv and args.manifest is None:
+        parser.error("--review-csv requires --manifest")
     if args.missing_ack_alert is not None:
         if args.manifest is not None or args.ack_file is not None or args.alert_file is not None:
             parser.error("--missing-ack-alert cannot be combined with a manifest or individual pair")
@@ -369,9 +392,12 @@ def main(argv=None):
     except (OSError, ValueError, RehearsalError) as exc:
         print(f"Archive report failed: {_error_message(exc)}", file=sys.stderr)
         return 1
-    if args.review_summary:
-        report = _review_summary(report, args.manifest is not None)
-    print(json.dumps(report, indent=2, allow_nan=False))
+    if args.review_csv:
+        _write_review_csv(report, sys.stdout)
+    else:
+        if args.review_summary:
+            report = _review_summary(report, args.manifest is not None)
+        print(json.dumps(report, indent=2, allow_nan=False))
     if args.require_clear_review and status == "matched" and needs_review:
         return 3
     return {"matched": 0, "mismatched": 2, "invalid": 1, "needs_review": 3}[status]

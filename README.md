@@ -395,6 +395,14 @@ python archive_report.py --manifest examples/archive/review.json --review-summar
 
 This produces `report_format: redacted_review_summary`, the comparison counts, and each case's one-based input index, comparison status, validated platform and acknowledgement status, and mismatched field names. The review queue uses indices instead of case names. Invalid pairs retain their status and review reason, but omit diagnostics; inspect the ordinary private report for details. Symbol and mint values, amounts, prices, order tickets, magic numbers, paths, labels, and provider metadata are not emitted. A single valid pair uses the same format with index 1. Invalid single inputs and invalid manifests retain the existing redacted stderr error and exit 1. The default full report, all comparison results, and exit codes (including exit 3 with `--require-clear-review`) remain unchanged. Review even the summary before sharing: it still reveals the number and types of cases, and it does not authenticate evidence, verify execution, or authorize a retry.
 
+For spreadsheet-based incident triage, export the same redacted manifest metadata as CSV:
+
+```bash
+python archive_report.py --manifest examples/archive/missing.json --review-csv --require-clear-review > review.csv
+```
+
+This produces one row per case in manifest order, with a one-based index, comparison and acknowledgement status, current inspection status when available, correlation status and peer indices, mismatched fields, and review reasons. Multi-value cells use semicolons; an empty cell means no value was reported. Filter by nonempty `review_reasons` to find items requiring investigation. The export excludes case names, correlation IDs, raw alert values, prices, tickets, file paths and provider details. It is mutually exclusive with `--review-summary` and requires `--manifest`. The same exit codes and `--require-clear-review` behavior apply; keep the CSV even on exits 1, 2 or 3 if a valid manifest produced a report. A missing acknowledgement or a match does not establish historical execution, authenticity, or permission to retry. Inspect the original private evidence when investigating any row.
+
 If the relay archived both original and echoed `X-Wedge-Request-ID` headers, add an optional `correlation` object to a manifest entry:
 
 ```json
