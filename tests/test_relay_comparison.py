@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -160,6 +161,52 @@ class RelayComparisonTests(unittest.TestCase):
             for name, payload in fixtures.items():
                 self.assertEqual((root / name).read_bytes(), payload)
             self.assertEqual(set(root.iterdir()), {manifest, *(root / name for name in fixtures)})
+
+    def test_comparison_manifest_junit_distinguishes_failures_and_review_errors(self):
+        valid = b'{"engine":"mt5","symbol":"PRIVATE-SYMBOL","action":"buy","volume":1}'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "private-valid.json").write_bytes(valid)
+            (root / "private-changed.json").write_bytes(valid.replace(b'"volume":1', b'"volume":2'))
+            (root / "private-rejected.json").write_bytes(b'{"private-field":1,"private-field":2}')
+            manifest = root / "private-manifest.json"
+            entries = [{"before": "private-valid.json", "after": name} for name in (
+                "private-valid.json", "private-changed.json", "private-rejected.json", "private-missing.json",
+            )]
+            for subset, code, failures, errors in ((entries[:1], 0, 0, 0),
+                                                   (entries[:2], 2, 1, 0), (entries, 1, 1, 2)):
+                with self.subTest(code=code):
+                    manifest.write_text(json.dumps(subset), encoding="utf-8")
+                    output, err = io.StringIO(), io.StringIO()
+                    with redirect_stdout(output), redirect_stderr(err):
+                        result = main(["--in-process", "--compare-manifest", str(manifest), "--junit"])
+                    self.assertEqual(result, code)
+                    self.assertEqual(err.getvalue(), "")
+                    self.assertNotIn("private-", output.getvalue().lower())
+                    suite = ET.fromstring(output.getvalue())
+                    self.assertEqual((suite.get("tests"), suite.get("failures"), suite.get("errors")),
+                                     (str(len(subset)), str(failures), str(errors)))
+                    cases = suite.findall("testcase")
+                    self.assertEqual([case.get("name") for case in cases],
+                                     [f"pair-{i:02d}" for i in range(1, len(subset) + 1)])
+                    self.assertEqual([len(case) for case in cases], [0] + [1] * (len(subset) - 1))
+                    if failures:
+                        self.assertIsNotNone(cases[1].find("failure"))
+                    if errors:
+                        self.assertTrue(all(case.find("error") is not None for case in cases[2:]))
+            manifest.write_text('[]', encoding="utf-8")
+            output, err = io.StringIO(), io.StringIO()
+            with patch("relay_rehearsal._in_process_client") as client, \
+                    redirect_stdout(output), redirect_stderr(err):
+                result = main(["--in-process", "--compare-manifest", str(manifest), "--junit"])
+            client.assert_not_called()
+            self.assertEqual(result, 1)
+            self.assertEqual(err.getvalue(), "")
+            suite = ET.fromstring(output.getvalue())
+            self.assertEqual((suite.get("tests"), suite.get("failures"), suite.get("errors")), ("1", "0", "1"))
+            self.assertEqual(suite.find("testcase").get("name"), "comparison-setup")
+            self.assertIsNotNone(suite.find("testcase/error"))
+            self.assertNotIn("private-", output.getvalue().lower())
 
     def test_comparison_manifest_rejects_bad_shape_before_opening_client(self):
         with tempfile.TemporaryDirectory() as directory:

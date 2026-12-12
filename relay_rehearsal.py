@@ -427,6 +427,26 @@ def compare_manifest(client, key, root, entries):
     return {"status": status, "counts": counts, "pairs": pairs, "transport": "in_process"}
 
 
+def comparison_junit_report(report=None):
+    """Publish migration outcomes without paths, alert values or diagnostics."""
+    name = "relay-comparison"
+    if report is None:
+        root = ET.Element("testsuite", name=name, tests="1", failures="0", errors="1")
+        case = ET.SubElement(root, "testcase", classname=name, name="comparison-setup")
+        ET.SubElement(case, "error", message="Comparison manifest could not run.")
+    else:
+        counts = report["counts"]
+        root = ET.Element("testsuite", name=name, tests=str(len(report["pairs"])),
+                          failures=str(counts["mismatched"]), errors=str(counts["needs_review"]))
+        for pair in report["pairs"]:
+            case = ET.SubElement(root, "testcase", classname=name, name=f"pair-{pair['index']:02d}")
+            if pair["status"] == "mismatched":
+                ET.SubElement(case, "failure", message="Normalized relay intent changed.")
+            elif pair["status"] == "needs_review":
+                ET.SubElement(case, "error", message="Pair could not be compared; review private fixtures.")
+    return ET.tostring(root, encoding="unicode")
+
+
 def rehearse_suite(client, key, cases):
     """Return all named outcomes, even when an individual case fails."""
     if not key:
@@ -498,7 +518,7 @@ def main(argv=None):
     parser.add_argument("--expect-file", help="JSON expected normalized intent or HTTP 422 issues.")
     parser.add_argument("--suite-file", help="JSON manifest of named alert/expectation file pairs.")
     parser.add_argument("--junit", action="store_true",
-                        help="Emit a redacted JUnit XML report (suite mode only).")
+                        help="Emit a redacted JUnit XML report (suite or comparison manifest).")
     parser.add_argument("--inspect-alert-file", action="append",
                         help="Preview raw alert intent or rejection (in-process only; repeat for a batch).")
     parser.add_argument("--compare-alert-files", nargs=2, metavar=("BEFORE", "AFTER"),
@@ -507,8 +527,8 @@ def main(argv=None):
     parser.add_argument("--capture-alert-file", help="Archived raw alert to capture as a simulated acknowledgement.")
     parser.add_argument("--output-file", help="New UTF-8 acknowledgement file (capture mode only).")
     args = parser.parse_args(argv)
-    if args.junit and not args.suite_file:
-        parser.error("--junit requires --suite-file")
+    if args.junit and not (args.suite_file or args.compare_manifest):
+        parser.error("--junit requires --suite-file or --compare-manifest")
     if args.preflight and any(value is not None for value in (
             args.alert_file, args.expect_file, args.suite_file, args.capture_alert_file,
             args.inspect_alert_file, args.compare_alert_files, args.output_file)):
@@ -567,7 +587,7 @@ def main(argv=None):
             root, entries = load_comparison_manifest(args.compare_manifest)
             with _in_process_client() as (client, key):
                 report = compare_manifest(client, key, root, entries)
-            print(json.dumps(report, indent=2, allow_nan=False))
+            print(comparison_junit_report(report) if args.junit else json.dumps(report, indent=2, allow_nan=False))
             return {"matched": 0, "mismatched": 2, "needs_review": 1}[report["status"]]
         if args.compare_alert_files is not None:
             with _in_process_client() as (client, key):
@@ -612,7 +632,7 @@ def main(argv=None):
                           {"status": "passed", "alerts": rehearse(client, key, cases)})
     except RehearsalError as exc:
         if args.junit:
-            print(junit_report())
+            print(comparison_junit_report() if args.compare_manifest is not None else junit_report())
         else:
             print(f"Rehearsal failed: {exc}", file=sys.stderr)
         return 1

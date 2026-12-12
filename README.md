@@ -202,6 +202,14 @@ python relay_rehearsal.py --in-process --compare-manifest comparison.json
 
 The manifest and each alert are limited to 16 KiB, with 1 to 32 pairs. File paths must resolve within the manifest directory. The report retains every pair in input order and lists counts of `matched`, `mismatched`, and `needs_review`. It includes changed normalized field names and the before/after inspection statuses (or invalid fixture sides), but not alert values, file paths, request IDs, or raw validation messages. Exit 0 means every pair matched; exit 2 means at least one mismatch and no review failures; exit 1 means at least one pair needs review or the manifest is invalid. Use the individual comparison command privately to diagnose a flagged pair. No input files are changed, and no server, key, live order, quote, or notification is involved. A match does not establish independently expected behavior.
 
+For CI test reporting during a relay migration, add `--junit` to the comparison manifest command:
+
+```bash
+python relay_rehearsal.py --in-process --compare-manifest comparison.json --junit > migration-results.xml
+```
+
+The JUnit report contains one numbered test case per pair: matched pairs pass, intent mismatches are failures, and rejected or unreadable pairs are errors. An invalid manifest produces one setup error. The same exit codes (0, 2, and 1) apply; the XML contains no alert values, fixture paths, request IDs, or raw diagnostics. Use the existing JSON report privately to investigate failures. The command remains in-process and does not execute trades or request quotes.
+
 To regression-test your own relay alert, save its original JSON body in `alert.json` and the independently expected normalized intent in `expected.json`. For example, `alert.json`:
 
 ```json
