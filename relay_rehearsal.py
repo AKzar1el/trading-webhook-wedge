@@ -357,6 +357,52 @@ def compare_alerts(client, key, alert_files):
     return report
 
 
+def load_comparison_manifest(manifest_file):
+    """Validate the bounded manifest before opening the offline client."""
+    try:
+        path = Path(manifest_file).resolve(strict=True)
+        text = decode_json_wire_text(_read_fixture(path, "Comparison manifest"))
+        if exceeds_json_depth(text, 64) or exceeds_json_integer_digits(text, 640):
+            raise ValueError
+        entries = json.loads(text, object_pairs_hook=_unique_object)
+    except (OSError, ValueError, RuntimeError):
+        raise RehearsalError("Comparison manifest must be unambiguous UTF-8 JSON (up to 16 KiB).") from None
+    if not isinstance(entries, list) or not 1 <= len(entries) <= _MAX_SUITE_CASES:
+        raise RehearsalError(f"Comparison manifest must contain 1 to {_MAX_SUITE_CASES} pairs.")
+    for index, entry in enumerate(entries, 1):
+        if (not isinstance(entry, dict) or set(entry) != {"before", "after"}
+                or any(not isinstance(value, str) or not value for value in entry.values())):
+            raise RehearsalError(f"Comparison pair {index}: expected before and after file paths.")
+    return path.parent, entries
+
+
+def compare_manifest(client, key, root, entries):
+    """Compare every pair; keep only outcome metadata in the aggregate report."""
+    counts = dict.fromkeys(("matched", "mismatched", "needs_review"), 0)
+    pairs = []
+    for index, entry in enumerate(entries, 1):
+        case = {"index": index, "status": "needs_review", "mismatched_fields": None}
+        paths = []
+        invalid_sides = []
+        for side in ("before", "after"):
+            try:
+                paths.append(_suite_fixture(root, entry[side]))
+            except RehearsalError:
+                invalid_sides.append(side)
+        if invalid_sides:
+            case["invalid_fixture_sides"] = invalid_sides
+        else:
+            report = compare_alerts(client, key, paths)
+            case.update(status=report["status"], mismatched_fields=report["mismatched_fields"],
+                        before_status=report["alerts"][0]["status"],
+                        after_status=report["alerts"][1]["status"])
+        counts[case["status"]] += 1
+        pairs.append(case)
+    status = ("needs_review" if counts["needs_review"] else
+              "mismatched" if counts["mismatched"] else "matched")
+    return {"status": status, "counts": counts, "pairs": pairs, "transport": "in_process"}
+
+
 def rehearse_suite(client, key, cases):
     """Return all named outcomes, even when an individual case fails."""
     if not key:
@@ -433,6 +479,7 @@ def main(argv=None):
                         help="Preview raw alert intent or rejection (in-process only; repeat for a batch).")
     parser.add_argument("--compare-alert-files", nargs=2, metavar=("BEFORE", "AFTER"),
                         help="Compare normalized intent for two raw alerts (in-process only).")
+    parser.add_argument("--compare-manifest", help="Compare a JSON manifest of before/after alert pairs (in-process only).")
     parser.add_argument("--capture-alert-file", help="Archived raw alert to capture as a simulated acknowledgement.")
     parser.add_argument("--output-file", help="New UTF-8 acknowledgement file (capture mode only).")
     args = parser.parse_args(argv)
@@ -442,6 +489,13 @@ def main(argv=None):
             args.alert_file, args.expect_file, args.suite_file, args.capture_alert_file,
             args.inspect_alert_file, args.compare_alert_files, args.output_file)):
         parser.error("--preflight cannot be combined with alert, suite, inspection, comparison or capture fixtures")
+    if args.compare_manifest is not None:
+        if not args.in_process:
+            parser.error("--compare-manifest requires --in-process")
+        if args.preflight or any(value is not None for value in (
+                args.alert_file, args.expect_file, args.suite_file, args.inspect_alert_file,
+                args.compare_alert_files, args.capture_alert_file, args.output_file)):
+            parser.error("--compare-manifest cannot be combined with other alert operations")
     if args.compare_alert_files is not None:
         if not args.in_process:
             parser.error("--compare-alert-files requires --in-process")
@@ -485,6 +539,12 @@ def main(argv=None):
                 report["transport"] = "local_http"
             print(json.dumps(report, indent=2))
             return 0 if report["status"] == "passed" else 1
+        if args.compare_manifest is not None:
+            root, entries = load_comparison_manifest(args.compare_manifest)
+            with _in_process_client() as (client, key):
+                report = compare_manifest(client, key, root, entries)
+            print(json.dumps(report, indent=2, allow_nan=False))
+            return {"matched": 0, "mismatched": 2, "needs_review": 1}[report["status"]]
         if args.compare_alert_files is not None:
             with _in_process_client() as (client, key):
                 report = compare_alerts(client, key, args.compare_alert_files)

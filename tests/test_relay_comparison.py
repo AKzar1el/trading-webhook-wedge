@@ -98,3 +98,95 @@ class RelayComparisonTests(unittest.TestCase):
                 main(args)
             self.assertEqual(exc.exception.code, 2)
             client.assert_not_called()
+
+    def test_comparison_manifest_retains_mixed_outcomes_without_values(self):
+        valid = b'{"engine":"mt5","symbol":"PRIVATE-SYMBOL","action":"buy","volume":1}'
+        changed = valid.replace(b'"volume":1', b'"volume":2')
+        rejected = b'{"private-field":1,"private-field":2}'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixtures = {"private-before.json": valid, "private-after.json": changed,
+                        "private-rejected.json": rejected}
+            for name, payload in fixtures.items():
+                (root / name).write_bytes(payload)
+            entries = [
+                {"before": "private-before.json", "after": "private-before.json"},
+                {"before": "private-before.json", "after": "private-after.json"},
+                {"before": "private-rejected.json", "after": "private-before.json"},
+                {"before": "../private-outside.json", "after": "private-before.json"},
+                {"before": "private-before.json", "after": "private-before.json"},
+            ]
+            manifest = root / "comparison.json"
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1",
+                                         "WEDGE_ENABLE_SOLANA_QUOTES": "1",
+                                         "WEDGE_API_KEY": "private-key"}), \
+                    patch.object(webhook, "execute_mt5_order") as mt5, \
+                    patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana, \
+                    patch.object(httpx.HTTPTransport, "handle_request",
+                                 side_effect=AssertionError("network prohibited")) as sync_http, \
+                    patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                                 side_effect=AssertionError("network prohibited")) as async_http:
+                for subset, expected in ((entries, 1), (entries[:2], 2), (entries[:1], 0)):
+                    with self.subTest(expected=expected):
+                        raw = json.dumps(subset).encode()
+                        manifest.write_bytes(raw)
+                        stdout.seek(0)
+                        stdout.truncate()
+                        with redirect_stdout(stdout), redirect_stderr(stderr):
+                            code = main(["--in-process", "--compare-manifest", str(manifest)])
+                        self.assertEqual(code, expected)
+                        self.assertEqual(manifest.read_bytes(), raw)
+                        output = stdout.getvalue()
+                        self.assertNotIn("private-", output.lower())
+                        report = json.loads(output)
+                        self.assertEqual(report["transport"], "in_process")
+                        self.assertEqual(len(report["pairs"]), len(subset))
+                        self.assertEqual(report["pairs"][0]["mismatched_fields"], [])
+                        if len(subset) >= 2:
+                            self.assertEqual(report["pairs"][1]["mismatched_fields"], ["volume"])
+                        if expected == 1:
+                            self.assertEqual(report["counts"],
+                                             {"matched": 2, "mismatched": 1, "needs_review": 2})
+                            self.assertEqual(report["pairs"][2]["before_status"], "rejected")
+                            self.assertIsNone(report["pairs"][2]["mismatched_fields"])
+                            self.assertEqual(report["pairs"][3]["invalid_fixture_sides"], ["before"])
+                            self.assertEqual(report["pairs"][4]["status"], "matched")
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            sync_http.assert_not_called()
+            async_http.assert_not_called()
+            self.assertEqual(stderr.getvalue(), "")
+            for name, payload in fixtures.items():
+                self.assertEqual((root / name).read_bytes(), payload)
+            self.assertEqual(set(root.iterdir()), {manifest, *(root / name for name in fixtures)})
+
+    def test_comparison_manifest_rejects_bad_shape_before_opening_client(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "comparison.json"
+            pair = {"before": "a", "after": "b"}
+            for raw in (b'[]', b'[{"before":"a","before":"b","after":"c"}]',
+                        b'[{"before":42,"after":"a"}]', b'[{"before":"a"}]',
+                        json.dumps([pair] * 33).encode(), b'[' * 65 + b']' * 65):
+                with self.subTest(raw=raw[:40]):
+                    manifest.write_bytes(raw)
+                    with patch("relay_rehearsal._in_process_client") as client, \
+                            redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+                        self.assertEqual(main(["--in-process", "--compare-manifest", str(manifest)]), 1)
+                    client.assert_not_called()
+
+    def test_comparison_manifest_requires_exclusive_offline_mode(self):
+        for args in (
+            ["--compare-manifest", "m"],
+            ["--in-process", "--compare-manifest", "m", "--preflight"],
+            ["--in-process", "--compare-manifest", "m", "--compare-alert-files", "a", "b"],
+            ["--in-process", "--compare-manifest", "m", "--inspect-alert-file", "a"],
+            ["--in-process", "--compare-manifest", "m", "--suite-file", "s"],
+            ["--in-process", "--compare-manifest", "m", "--capture-alert-file", "a"],
+            ["--in-process", "--compare-manifest", "m", "--port", "8000"],
+        ):
+            with self.subTest(args=args), patch("relay_rehearsal._in_process_client") as client, \
+                    redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                main(args)
+            self.assertEqual(exc.exception.code, 2)
+            client.assert_not_called()

@@ -1,0 +1,14 @@
+[
+  {
+    "before": "mt5-normalized.json",
+    "after": "mt5-normalized.json"
+  },
+  {
+    "before": "solana-buy.json",
+    "after": "solana-sell.json"
+  },
+  {
+    "before": "duplicate-member.json",
+    "after": "mt5-normalized.json"
+  }
+]
