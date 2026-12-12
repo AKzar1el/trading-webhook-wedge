@@ -10,29 +10,69 @@ import reconciliation_report
 from json_limits import decode_json_wire_text
 from relay_rehearsal import (
     RehearsalError, _CASE_NAME, _MAX_SUITE_CASES, _in_process_client,
-    _read_fixture, _suite_fixture, _unique_object, capture_simulation,
+    _decode_response, _issue_keys, _read_fixture, _suite_fixture, _unique_object,
+    capture_simulation, inspect_alert,
 )
+
+
+def _saved_rejection(raw):
+    """Recognize only bounded, unambiguous 422-shaped validation bodies."""
+    if len(raw) > reconciliation_report.MAX_BYTES:
+        return None
+    try:
+        body = _decode_response(raw)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(body, dict) or set(body) != {"detail"} or not isinstance(body["detail"], list):
+        return None
+    return _issue_keys(body["detail"], response=True)
+
+
+def _compare_rejection(alert, saved_issues):
+    with _in_process_client() as (client, key):
+        current = inspect_alert(client, key, alert)
+    status = current["http_status"]
+    current_issues = _issue_keys(current["issues"]) if status == 422 else None
+    mismatches = (["validation_outcome"] if status != 422 else
+                  ["validation_issues"] if current_issues != saved_issues else [])
+    return {
+        "source": "saved_acknowledgement_unverified",
+        "status": "rejected",
+        "platform": None,
+        "saved_issue_count": sum(saved_issues.values()),
+        "current_http_status": status,
+        "current_issue_count": sum(current_issues.values()) if current_issues is not None else None,
+        "context_comparison": {"status": "mismatched" if mismatches else "matched",
+                               "mismatched_fields": mismatches},
+        "comparison_source": "archived_alert_current_simulation",
+        "comparison_note": ("Only validation issue locations and codes are compared. "
+                            "The saved body does not establish historical HTTP status, "
+                            "authenticity, execution, or permission to retry."),
+    }
 
 
 def report_from_alert(ack_file, alert_file):
     """Use current ingress semantics, not an alleged historical simulation."""
     alert = _read_fixture(alert_file, "Alert")
-    with _in_process_client() as (client, key):
-        simulation = capture_simulation(client, key, alert)
+    with Path(ack_file).open("rb") as file:
+        ack = file.read(reconciliation_report.MAX_BYTES + 1)
+        saved_issues = _saved_rejection(ack)
+        if saved_issues is not None:
+            return _compare_rejection(alert, saved_issues)
+        with _in_process_client() as (client, key):
+            simulation = capture_simulation(client, key, alert)
+        platform = simulation["platform"]
+        if platform == "Solana" and len(ack) > reconciliation_report.MAX_BYTES:
+            ack += file.read(quote_report.MAX_QUOTE_ACK_BYTES + 1 - len(ack))
     simulation_raw = json.dumps(simulation, allow_nan=False).encode("utf-8")
-    platform = simulation["platform"]
     if platform == "MT5":
         reporter = reconciliation_report.report_from_bytes
         read_simulated_context = reconciliation_report._simulation_context
         report_error = reconciliation_report.ReportError
-        maximum = reconciliation_report.MAX_BYTES
     else:
         reporter = quote_report.report_from_bytes
         read_simulated_context = quote_report._simulation_context
         report_error = quote_report.QuoteReportError
-        maximum = quote_report.MAX_QUOTE_ACK_BYTES
-    with Path(ack_file).open("rb") as file:
-        ack = file.read(maximum + 1)
     try:
         saved_context = read_simulated_context(ack)
     except report_error:
@@ -74,7 +114,8 @@ def _review_reasons(report, status):
     if report.get("reconciliation_required") is True:
         reasons.append("mt5_reconciliation_required")
     if status == "mismatched":
-        reasons.append("intent_mismatch")
+        reasons.append("validation_mismatch" if report.get("status") == "rejected"
+                       else "intent_mismatch")
     return reasons
 
 
@@ -97,6 +138,8 @@ def _review_summary(report, manifest):
             summary.update(platform=detail["platform"],
                            acknowledgement_status=detail["status"],
                            mismatched_fields=detail["context_comparison"]["mismatched_fields"])
+            if detail["status"] == "rejected":
+                summary["current_http_status"] = detail["current_http_status"]
         summaries.append(summary)
         reasons = _review_reasons(detail, case_status)
         if reasons:
@@ -155,7 +198,7 @@ def report_from_manifest(manifest_file):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("ack_file", nargs="?", help="Saved simulated, MT5 partial/unknown or Solana quote-only acknowledgement.")
+    parser.add_argument("ack_file", nargs="?", help="Saved simulated, MT5 partial/unknown, Solana quote-only or 422 validation body.")
     parser.add_argument("alert_file", nargs="?", help="Original raw webhook alert (up to 16 KiB).")
     parser.add_argument("--manifest", help="JSON manifest of named archived alert and acknowledgement pairs.")
     parser.add_argument("--require-clear-review", action="store_true",

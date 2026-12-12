@@ -1,0 +1,17 @@
+[
+  {
+    "name": "unchanged-rejection",
+    "alert": "mt5-rejected-alert.json",
+    "ack": "mt5-rejected-ack.json"
+  },
+  {
+    "name": "changed-validation",
+    "alert": "mt5-alert.json",
+    "ack": "mt5-rejected-ack.json"
+  },
+  {
+    "name": "matched-simulation",
+    "alert": "mt5-alert.json",
+    "ack": "mt5-simulated.json"
+  }
+]

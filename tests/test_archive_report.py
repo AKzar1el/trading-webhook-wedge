@@ -76,6 +76,72 @@ class ArchiveReportTests(unittest.TestCase):
             self.assertEqual(set(Path(directory).iterdir()), {ack_file, alert_file})
             return code, stdout.getvalue(), stderr.getvalue()
 
+    def test_saved_validation_rejection_comparison(self):
+        duplicate = b'{"engine":"mt5","engine":"private-input"}'
+        saved = {"detail": [{"loc": ["body"], "type": "duplicate_json_key",
+                             "msg": "private historical message"}]}
+        for alert, expected, mismatches, status in (
+            (duplicate, 0, [], 422),
+            (b'{"engine":', 2, ["validation_issues"], 422),
+            (MT5_ALERT, 2, ["validation_outcome"], 200),
+            (b'\xff', 2, ["validation_outcome"], 400),
+        ):
+            with self.subTest(expected=expected, status=status, mismatches=mismatches):
+                code, output, error = self.run_report(alert, saved)
+                self.assertEqual((code, error), (expected, ""))
+                report = json.loads(output)
+                self.assertEqual(report["source"], "saved_acknowledgement_unverified")
+                self.assertEqual(report["status"], "rejected")
+                self.assertIsNone(report["platform"])
+                self.assertEqual(report["current_http_status"], status)
+                self.assertEqual(report["saved_issue_count"], 1)
+                self.assertEqual(report["context_comparison"], {
+                    "status": "matched" if expected == 0 else "mismatched",
+                    "mismatched_fields": mismatches})
+                self.assertNotIn("private", output)
+
+    def test_saved_rejection_counts_multiplicity_and_validates_evidence(self):
+        duplicate = b'{"engine":"mt5","engine":"solana"}'
+        issue = {"loc": ["body"], "type": "duplicate_json_key", "msg": "private"}
+        code, output, error = self.run_report(duplicate, {"detail": [issue, issue]})
+        self.assertEqual((code, error), (2, ""))
+        self.assertEqual(json.loads(output)["context_comparison"]["mismatched_fields"],
+                         ["validation_issues"])
+        for raw in ({"detail": []}, {"detail": [{**issue, "loc": [True]}]},
+                    {"detail": [{**issue, "input": "private"}]},
+                    {"detail": "private"}, b'{"detail":[],"detail":[]}',
+                    b' ' * 65537):
+            with self.subTest(raw=str(raw)[:80]):
+                code, output, error = self.run_report(duplicate, raw)
+                self.assertEqual((code, output), (1, ""))
+                self.assertNotIn("private", error)
+
+    def test_rejection_batch_and_redacted_review(self):
+        saved = {"detail": [{"loc": ["body"], "type": "duplicate_json_key",
+                             "msg": "private"}]}
+        cases = [("private-same", b'{"engine":"mt5","engine":"solana"}', saved),
+                 ("private-changed", MT5_ALERT, saved),
+                 ("private-normal", SOLANA_ALERT, simulated_ack("Solana"))]
+        code, output, error = self.run_batch(
+            cases, options=("--review-summary", "--require-clear-review"))
+        self.assertEqual((code, error), (2, ""))
+        report = json.loads(output)
+        self.assertEqual(report["counts"], {"matched": 2, "mismatched": 1, "invalid": 0})
+        self.assertEqual(report["review_queue"], [
+            {"index": 2, "reasons": ["validation_mismatch"]}])
+        self.assertEqual(report["cases"][0]["acknowledgement_status"], "rejected")
+        self.assertEqual(report["cases"][1]["current_http_status"], 200)
+        self.assertNotIn("private", output)
+        self.assertNotIn(TOKEN, output)
+
+    def test_large_quote_body_still_supported(self):
+        saved = quote_ack()
+        saved["details"]["quote"]["provider_metadata"] = "x" * 70000
+        code, output, error = self.run_report(SOLANA_ALERT, saved)
+        self.assertEqual((code, error), (0, ""))
+        self.assertEqual(json.loads(output)["context_comparison"]["status"], "matched")
+        self.assertNotIn("provider_metadata", output)
+
     def test_matched_saved_acknowledgements(self):
         for alert, saved in ((MT5_ALERT, mt5_ack()),
                              (MT5_ALERT, mt5_ack("partially_executed")),

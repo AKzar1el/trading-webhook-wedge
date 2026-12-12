@@ -266,6 +266,8 @@ The command uses the same offline ingress and report validators as the two-step 
 
 To check whether normalized intent has changed since a previous offline capture, run `python archive_report.py simulation.json alert.json` against the saved output of capture mode. The report uses `status: simulated` and includes `simulated_intent` and `context_comparison`; it compares only normalized fields, not free-text comments. MT5 intent uses `requested_volume` for the simulated lot size, consistent with the reconciliation report. Both platforms limit saved simulated acknowledgements to 64 KiB. No broker or quote-provider contact is needed.
 
+For a saved HTTP 422 validation response body (`{"detail":[{"loc":["body"],"type":"duplicate_json_key","msg":"..."}]}`), use the same command with the original raw alert. It compares the saved issue locations and codes (including repeated issues, ignoring order and messages) against the current offline simulation endpoint. The saved body must be unambiguous UTF-8 JSON, at most 64 KiB, and contain a nonempty issue list with exactly `loc`, `type`, and `msg` per issue. A matching rejection exits 0; different issues or a current HTTP 200/400 outcome exit 2; malformed evidence or an unexpected local response exits 1. The report uses `status: rejected`, `platform: null`, issue counts, and the current HTTP status, without echoing issue locations, codes, messages, or submitted values. It cannot establish the historical HTTP status from the body alone. Other saved HTTP error shapes are not supported.
+
 A matching report is not evidence that the acknowledgement is authentic or that a trade took place. It compares current simulation semantics with saved fields only; reconcile uncertain MT5 outcomes with terminal or broker records before any retry.
 
 
@@ -279,6 +281,14 @@ python archive_report.py --manifest examples/archive/review.json --require-clear
 ```
 
 All three intent comparisons match, but the intentionally synthetic MT5 unknown acknowledgement remains in the review queue, so the command exits 3. Replace `review.json` with `clean.json` (exit 0, no review items), `mismatch.json` (exit 2, changed MT5 lot size) or `mixed.json` (exit 1, also includes malformed evidence). The sample quote and unknown acknowledgement are fabricated fixtures, not market data or evidence of any order. No input files are changed. Copy the manifest pattern into a separate private directory for your own archived evidence.
+
+The [synthetic rejection archive](examples/archive/rejections.json) demonstrates a matching historical 422-shaped body, a previously rejected body paired with a now-valid alert, and a matching simulation:
+
+```bash
+python archive_report.py --manifest examples/archive/rejections.json --review-summary --require-clear-review
+```
+
+This exits 2 with two matches and one `validation_mismatch` review item. The redacted summary gives the current HTTP status for each rejected-body case. An unchanged rejection is not an execution or readiness result, and a newly accepted alert still requires independent review before any submission.
 
 For an incident review or relay archive with several records, keep the original alerts and saved acknowledgements together in a private directory. Create a manifest such as `archive/manifest.json`:
 
@@ -295,7 +305,7 @@ python archive_report.py --manifest archive/manifest.json
 
 The report contains counts of `matched`, `mismatched` and `invalid` pairs, and the named cases in manifest order. Each valid case contains the same report as the single-pair command, including mismatched field names and MT5 reconciliation guidance for partial or unknown outcomes. A manifest can mix saved simulated, partial/unknown and quote-only acknowledgements. An invalid pair gets a redacted diagnostic; later cases still run. Exit 0 means every pair matched; exit 2 means at least one mismatch and no invalid pairs; exit 1 means at least one invalid pair or an invalid manifest. A match does not authenticate an acknowledgement, establish execution, or permit a retry.
 
-The separate `review_queue` lists case names and machine-readable reasons in manifest order: `mt5_reconciliation_required` (partial or unknown acknowledgement, even if intent matched), `intent_mismatch` (compare the saved and expected fields), or `invalid_pair` (inspect the redacted diagnostic and original evidence). A case can have multiple reasons. The queue is empty when no such cases are identified. It is an offline review aid, not a dispatch or retry list; the comparison status and exit codes remain unchanged. Always inspect the queue even when the command exits 0.
+The separate `review_queue` lists case names and machine-readable reasons in manifest order: `mt5_reconciliation_required` (partial or unknown acknowledgement, even if intent matched), `intent_mismatch` (compare the saved and expected fields), `validation_mismatch` (inspect changed validation behavior), or `invalid_pair` (inspect the redacted diagnostic and original evidence). A case can have multiple reasons. The queue is empty when no such cases are identified. It is an offline review aid, not a dispatch or retry list; the comparison status and exit codes remain unchanged. Always inspect the queue even when the command exits 0.
 
 For automated review workflows, opt into `--require-clear-review` on either a single pair or a manifest:
 

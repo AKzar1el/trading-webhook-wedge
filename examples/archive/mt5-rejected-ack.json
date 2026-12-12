@@ -1,0 +1,11 @@
+{
+  "detail": [
+    {
+      "loc": [
+        "body"
+      ],
+      "msg": "Duplicate JSON object members are not permitted",
+      "type": "duplicate_json_key"
+    }
+  ]
+}
