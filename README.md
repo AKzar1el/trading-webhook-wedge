@@ -369,7 +369,7 @@ python archive_report.py --manifest examples/archive/missing.json --review-summa
 
 This reports `status: needs_review` and exits 3 even without `--require-clear-review`: one match and two missing acknowledgements (a currently accepted alert and a currently rejected alert). A manifest containing explicit nulls adds a `missing_acknowledgement` count. These cases are not comparisons: their historical outcome is unknown, they always enter the review queue, and redacted summaries show only current status, HTTP status and platform, with `mismatched_fields: null`. A missing or unreadable filename remains invalid evidence, not an explicit missing acknowledgement. Do not supply correlation metadata when `ack` is null. Exit 1 for invalid evidence and exit 2 for a mismatch still take precedence over exit 3; all cases remain in the report. Existing saved-pair-only manifests retain their report shape and exit behavior.
 
-The separate `review_queue` lists case names and machine-readable reasons in manifest order: `mt5_reconciliation_required` (partial or unknown acknowledgement, even if intent matched), `intent_mismatch` (compare the saved and expected fields), `validation_mismatch` (inspect changed validation behavior), `correlation_mismatch` (check the archived header pairing), `missing_acknowledgement` (recover the original response or reconcile with the relay and relevant terminal or broker records), or `invalid_pair` (inspect the redacted diagnostic and original evidence). A case can have multiple reasons. The queue is empty when no such cases are identified. It is an offline review aid, not a dispatch or retry list; the comparison status and exit codes remain unchanged. Always inspect the queue even when the command exits 0.
+The separate `review_queue` lists case names and machine-readable reasons in manifest order: `mt5_reconciliation_required` (partial or unknown acknowledgement, even if intent matched), `intent_mismatch` (compare the saved and expected fields), `validation_mismatch` (inspect changed validation behavior), `correlation_mismatch` (check the archived header pairing), `correlation_reuse` (inspect other manifest cases sharing a request or acknowledgement ID), `missing_acknowledgement` (recover the original response or reconcile with the relay and relevant terminal or broker records), or `invalid_pair` (inspect the redacted diagnostic and original evidence). A case can have multiple reasons. The queue is empty when no such cases are identified. It is an offline review aid, not a dispatch or retry list; the comparison status and exit codes remain unchanged. Always inspect the queue even when the command exits 0.
 
 For automated review workflows, opt into `--require-clear-review` on either a single pair or a manifest:
 
@@ -377,7 +377,7 @@ For automated review workflows, opt into `--require-clear-review` on either a si
 python archive_report.py --manifest archive/manifest.json --require-clear-review
 ```
 
-This returns exit 3 when all intent comparisons match but the saved evidence still requires MT5 reconciliation. Exit 1 (invalid evidence) and exit 2 (intent mismatch) retain precedence. Exit 0 means matching intent and no identified review item, not authenticated evidence or permission to dispatch or retry. The JSON report is unchanged and remains available on standard output for every successfully generated report, including exit 3. Without this option, existing exit behavior is unchanged.
+This returns exit 3 when all intent comparisons match but the saved evidence still requires review (for example, MT5 reconciliation or reused correlation IDs). Exit 1 (invalid evidence) and exit 2 (intent mismatch) retain precedence. Exit 0 means matching intent and no identified review item, not authenticated evidence or permission to dispatch or retry. The JSON report is unchanged and remains available on standard output for every successfully generated report, including exit 3. Without this option, existing exit behavior is unchanged.
 
 For a compact review report that omits submitted values and manifest labels, add `--review-summary` to either the single-pair or manifest command:
 
@@ -407,6 +407,14 @@ python archive_report.py --manifest examples/archive/correlation.json --review-s
 ```
 
 It exits 2 with two matched cases and one correlation mismatch. The labels are fabricated, and matching archived IDs do not authenticate the evidence, establish unique delivery, prove execution, or permit a retry.
+
+To identify ambiguous correlation across cases, run the synthetic reuse example:
+
+```bash
+python archive_report.py --manifest examples/archive/correlation-reuse.json --review-summary --require-clear-review
+```
+
+Even when each request matches its own acknowledgement and all intents match, the same ID appearing in two or more cases (in either header role) adds `correlation_reuse` to each affected case's review queue. Both report formats include `correlation_reused_with`, the sorted one-based indices of other cases sharing an ID. An ID appearing in both headers of only one case is normal and is not flagged. No ID values are printed. Affected cases with invalid or mismatched evidence retain those outcomes and their existing review reasons. Reuse alone does not change comparison counts or the default exit status; `--require-clear-review` exits 3 if comparisons otherwise match. The synthetic example has two matched cases with a shared ID and one unrelated match; it exits 3 in strict mode. Review the original relay records for duplicate logging, reused identifiers or mispaired responses. This is not deduplication, authentication, or evidence that a trade was submitted twice.
 
 Use 1 to 32 cases, with unique non-secret names (1 to 64 ASCII letters, digits, dots, underscores or hyphens, beginning with a letter or digit). The manifest is limited to 16 KiB; alert and acknowledgement size limits remain unchanged. All supplied file paths must be relative to and resolve inside the manifest's directory. Invalid manifest structure is rejected before processing; missing or invalid individual files are reported per case. The command never changes input files, calls execution adapters or makes external requests. Keep the report private: valid cases contain selected saved intent and quote or partial-fill fields.
 

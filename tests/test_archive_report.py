@@ -368,6 +368,59 @@ class ArchiveReportTests(unittest.TestCase):
                          {"index": 2, "reasons": ["correlation_mismatch"]})
         self.assertNotIn("private:", output)
 
+    def test_archive_correlation_reuse_flags_matching_cases_for_review(self):
+        entries = [
+            ("first", MT5_ALERT, simulated_ack("MT5")),
+            ("second", SOLANA_ALERT, quote_ack()),
+            ("unrelated", MT5_ALERT, simulated_ack("MT5")),
+        ]
+        manifest = [{"name": name, "alert": f"{name}.alert.json",
+                     "ack": f"{name}.ack.json"} for name, _, _ in entries]
+        for case, identifier in zip(manifest, ("private:shared", "private:shared", "private:unique")):
+            case["correlation"] = {"request_id": identifier, "acknowledgement_id": identifier}
+        for options, expected in (((), 0), (("--require-clear-review",), 3),
+                                  (("--review-summary", "--require-clear-review"), 3)):
+            with self.subTest(options=options):
+                code, output, error = self.run_batch(entries, manifest=manifest, options=options)
+                self.assertEqual((code, error), (expected, ""))
+                report = json.loads(output)
+                self.assertEqual(report["status"], "matched")
+                self.assertEqual(report["counts"], {"matched": 3, "mismatched": 0, "invalid": 0})
+                self.assertEqual(report["cases"][0]["correlation_reused_with"], [2])
+                self.assertEqual(report["cases"][1]["correlation_reused_with"], [1])
+                self.assertNotIn("correlation_reused_with", report["cases"][2])
+                key = "index" if "--review-summary" in options else "name"
+                values = (1, 2) if key == "index" else ("first", "second")
+                self.assertEqual(report["review_queue"], [
+                    {key: value, "reasons": ["correlation_reuse"]} for value in values])
+                self.assertNotIn("private:", output)
+
+    def test_archive_correlation_reuse_includes_cross_role_and_invalid_evidence(self):
+        entries = [
+            ("first", MT5_ALERT, simulated_ack("MT5")),
+            ("broken", MT5_ALERT, b"private-invalid"),
+            ("third", MT5_ALERT, mt5_ack()),
+        ]
+        manifest = [{"name": name, "alert": f"{name}.alert.json",
+                     "ack": f"{name}.ack.json"} for name, _, _ in entries]
+        for case, (request, ack) in zip(manifest, (
+                ("private:a", "private:b"), ("private:c", "private:a"),
+                ("private:c", "private:c"))):
+            case["correlation"] = {"request_id": request, "acknowledgement_id": ack}
+        code, output, error = self.run_batch(
+            entries, manifest=manifest, options=("--review-summary", "--require-clear-review"))
+        self.assertEqual((code, error), (1, ""))
+        report = json.loads(output)
+        self.assertEqual(report["counts"], {"matched": 1, "mismatched": 1, "invalid": 1})
+        self.assertEqual([case["correlation_reused_with"] for case in report["cases"]],
+                         [[2], [1, 3], [2]])
+        self.assertEqual(report["review_queue"], [
+            {"index": 1, "reasons": ["correlation_mismatch", "correlation_reuse"]},
+            {"index": 2, "reasons": ["invalid_pair", "correlation_reuse"]},
+            {"index": 3, "reasons": ["mt5_reconciliation_required", "correlation_reuse"]},
+        ])
+        self.assertNotIn("private", output)
+
     def test_archive_correlation_rejects_malformed_metadata_without_echo(self):
         entries = [("one", MT5_ALERT, simulated_ack("MT5"))]
         base = {"name": "one", "alert": "one.alert.json", "ack": "one.ack.json"}

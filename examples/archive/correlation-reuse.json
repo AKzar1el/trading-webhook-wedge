@@ -1,0 +1,29 @@
+[
+  {
+    "name": "mt5-shared",
+    "alert": "mt5-alert.json",
+    "ack": "mt5-simulated.json",
+    "correlation": {
+      "request_id": "sample:shared",
+      "acknowledgement_id": "sample:shared"
+    }
+  },
+  {
+    "name": "solana-shared",
+    "alert": "solana-alert.json",
+    "ack": "solana-quote.json",
+    "correlation": {
+      "request_id": "sample:shared",
+      "acknowledgement_id": "sample:shared"
+    }
+  },
+  {
+    "name": "mt5-unique",
+    "alert": "mt5-alert.json",
+    "ack": "mt5-simulated.json",
+    "correlation": {
+      "request_id": "sample:unique",
+      "acknowledgement_id": "sample:unique"
+    }
+  }
+]

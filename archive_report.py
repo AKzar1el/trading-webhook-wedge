@@ -184,6 +184,27 @@ def _review_reasons(report, status):
     return reasons
 
 
+def _correlation_peers(entries):
+    """Find cross-case ID reuse without exposing IDs or inferring duplicate delivery."""
+    groups = {}
+    for index, entry in enumerate(entries, 1):
+        for identifier in set(entry.get("correlation", {}).values()):
+            groups.setdefault(identifier, set()).add(index)
+    peers = {}
+    for group in groups.values():
+        if len(group) > 1:
+            for index in group:
+                peers.setdefault(index, set()).update(group - {index})
+    return {index: sorted(others) for index, others in peers.items()}
+
+
+def _case_review_reasons(case):
+    reasons = _review_reasons(case.get("report", {}), case["status"])
+    if "correlation_reused_with" in case:
+        reasons.append("correlation_reuse")
+    return reasons
+
+
 def _review_summary(report, manifest):
     """Project only validated outcome metadata; never copy input labels or values."""
     if manifest:
@@ -218,8 +239,10 @@ def _review_summary(report, manifest):
                     summary["current_body_error"] = detail["current_body_error"]
             if "correlation_comparison" in detail:
                 summary["correlation_status"] = detail["correlation_comparison"]["status"]
+        if "correlation_reused_with" in case:
+            summary["correlation_reused_with"] = case["correlation_reused_with"]
         summaries.append(summary)
-        reasons = _review_reasons(detail, case_status)
+        reasons = _case_review_reasons(case)
         if reasons:
             queue.append({"index": index, "reasons": reasons})
     return {"report_format": "redacted_review_summary", "status": status,
@@ -265,8 +288,11 @@ def report_from_manifest(manifest_file):
         counts["missing_acknowledgement"] = 0
     cases = []
     review_queue = []
-    for entry in entries:
+    peers = _correlation_peers(entries)
+    for index, entry in enumerate(entries, 1):
         case = {"name": entry["name"]}
+        if index in peers:
+            case["correlation_reused_with"] = peers[index]
         try:
             alert = _suite_fixture(path.parent, entry["alert"])
             if entry["ack"] is None:
@@ -288,9 +314,10 @@ def report_from_manifest(manifest_file):
         except (OSError, ValueError, RehearsalError) as exc:
             status = "invalid"
             case["error"] = _error_message(exc)
-        reasons = _review_reasons(case.get("report", {}), status)
+        case["status"] = status
+        reasons = _case_review_reasons(case)
         counts[status] += 1
-        cases.append({**case, "status": status})
+        cases.append(case)
         if reasons:
             review_queue.append({"name": entry["name"], "reasons": reasons})
     status = ("invalid" if counts["invalid"] else
