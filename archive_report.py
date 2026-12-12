@@ -1,4 +1,4 @@
-"""Compare saved acknowledgements directly with archived raw alerts, offline."""
+"""Review archived raw alerts and saved or missing acknowledgements, offline."""
 
 import argparse
 import json
@@ -99,6 +99,29 @@ def report_from_alert(ack_file, alert_file):
         "The original alert was simulated using the current code, not a historical response. "
         "A match does not establish execution, authenticity, or permission to retry."
     )
+    return report
+
+
+def report_missing_acknowledgement(alert_file, *, redacted=False):
+    """Inspect current ingress without inferring an absent historical result."""
+    alert = _read_fixture(alert_file, "Alert")
+    with _in_process_client() as (client, key):
+        current = inspect_alert(client, key, alert)
+    if redacted:
+        current = {field: current.get(field) for field in ("status", "http_status", "platform")}
+    report = {
+        "source": "archived_alert_only",
+        "status": "missing_acknowledgement",
+        "historical_outcome": "unknown",
+        "reconciliation_required": True,
+        "review_reasons": ["missing_acknowledgement"],
+        "current_inspection": current,
+        "note": ("Current offline inspection cannot establish historical delivery, "
+                 "rejection, execution or permission to retry. Check the original "
+                 "relay records and, for MT5, terminal or broker records."),
+    }
+    if redacted:
+        report["report_format"] = "redacted_review_summary"
     return report
 
 
@@ -224,16 +247,28 @@ def main(argv=None):
     parser.add_argument("ack_file", nargs="?", help="Saved simulated, MT5 partial/unknown, Solana quote-only or 422 validation body.")
     parser.add_argument("alert_file", nargs="?", help="Original raw webhook alert (up to 16 KiB).")
     parser.add_argument("--manifest", help="JSON manifest of named archived alert and acknowledgement pairs.")
+    parser.add_argument("--missing-ack-alert",
+                        help="Review an original alert with no saved acknowledgement (always requires review).")
     parser.add_argument("--require-clear-review", action="store_true",
                         help="Exit 3 for matched intent with outstanding review; preserve exits 1 and 2.")
     parser.add_argument("--review-summary", action="store_true",
                         help="Emit outcome metadata without case names or sensitive intent values.")
     args = parser.parse_args(argv)
+    if args.missing_ack_alert is not None:
+        if args.manifest is not None or args.ack_file is not None or args.alert_file is not None:
+            parser.error("--missing-ack-alert cannot be combined with a manifest or individual pair")
+        try:
+            report = report_missing_acknowledgement(args.missing_ack_alert, redacted=args.review_summary)
+        except (OSError, ValueError, RehearsalError) as exc:
+            print(f"Archive report failed: {_error_message(exc)}", file=sys.stderr)
+            return 1
+        print(json.dumps(report, indent=2, allow_nan=False))
+        return 3
     if args.manifest is not None:
         if args.ack_file is not None or args.alert_file is not None:
             parser.error("--manifest cannot be combined with individual files")
     elif args.ack_file is None or args.alert_file is None:
-        parser.error("provide both ack_file and alert_file, or --manifest")
+        parser.error("provide both ack_file and alert_file, --manifest, or --missing-ack-alert")
     try:
         if args.manifest is not None:
             report = report_from_manifest(args.manifest)

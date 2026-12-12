@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import app as webhook
+import fastapi.testclient  # Load dependency warnings before capturing CLI stderr.
 import httpx
 from archive_report import main
 from relay_rehearsal import main as rehearsal_main
@@ -487,3 +488,72 @@ class ArchiveReportTests(unittest.TestCase):
         self.assertEqual((code, error), (1, ""))
         self.assertEqual(json.loads(output)["counts"], {"matched": 1, "mismatched": 0, "invalid": 1})
         self.assertNotIn("private.json", output)
+
+    def test_missing_acknowledgement_review(self):
+        for alert, current_status, platform, expected_http in (
+            (MT5_ALERT, "simulated", "MT5", 200),
+            (SOLANA_ALERT, "simulated", "Solana", 200),
+            (b'{"engine":"mt5","engine":"private"}', "rejected", None, 422),
+            (b'\xff', "rejected", None, 400),
+        ):
+            with self.subTest(current_status=current_status, platform=platform, http=expected_http):
+                for summary in (False, True):
+                    with tempfile.TemporaryDirectory() as directory:
+                        path = Path(directory) / "private-alert.json"
+                        path.write_bytes(alert)
+                        stdout, stderr = io.StringIO(), io.StringIO()
+                        options = ["--missing-ack-alert", str(path)]
+                        if summary:
+                            options.append("--review-summary")
+                        with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1",
+                                                     "WEDGE_ENABLE_SOLANA_QUOTES": "1",
+                                                     "DISCORD_WEBHOOK_URL": "https://example.invalid"}), \
+                                patch.object(webhook, "execute_mt5_order") as mt5, \
+                                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana, \
+                                patch.object(httpx.HTTPTransport, "handle_request",
+                                             side_effect=AssertionError("network prohibited")) as sync_http, \
+                                patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                                             side_effect=AssertionError("network prohibited")) as async_http, \
+                                redirect_stdout(stdout), redirect_stderr(stderr):
+                            code = main(options)
+                        self.assertEqual((code, stderr.getvalue()), (3, ""))
+                        mt5.assert_not_called()
+                        solana.assert_not_awaited()
+                        sync_http.assert_not_called()
+                        async_http.assert_not_called()
+                        self.assertEqual(path.read_bytes(), alert)
+                        self.assertEqual(set(Path(directory).iterdir()), {path})
+                        report = json.loads(stdout.getvalue())
+                        self.assertEqual(report["status"], "missing_acknowledgement")
+                        self.assertEqual(report["historical_outcome"], "unknown")
+                        self.assertTrue(report["reconciliation_required"])
+                        self.assertEqual(report["review_reasons"], ["missing_acknowledgement"])
+                        current = report["current_inspection"]
+                        self.assertEqual(current["status"], current_status)
+                        self.assertEqual(current["http_status"], expected_http)
+                        self.assertEqual(current.get("platform"), platform)
+                        self.assertNotIn("context_comparison", report)
+                        if summary:
+                            self.assertEqual(set(current), {"status", "http_status", "platform"})
+                            for value in ("private", "EURUSD", TOKEN, "9223372036854775807",
+                                          "100000000", "details", "issues"):
+                                self.assertNotIn(value, stdout.getvalue())
+                        elif platform == "MT5":
+                            self.assertEqual(current["details"]["magic_number"], "9223372036854775807")
+                        elif platform == "Solana":
+                            self.assertEqual(current["details"]["slippage_bps"], 113)
+
+    def test_missing_acknowledgement_invalid_file_and_conflicting_modes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "private-alert.json"
+            for data in (None, b"", b"x" * 16385):
+                if data is not None:
+                    path.write_bytes(data)
+                with redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr:
+                    code = main(["--missing-ack-alert", str(path)])
+                self.assertEqual((code, stdout.getvalue()), (1, ""))
+                self.assertNotIn("private-alert", stderr.getvalue())
+            for options in (["--manifest", str(path)], [str(path), str(path)]):
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                    main(["--missing-ack-alert", str(path), *options])
+                self.assertEqual(exc.exception.code, 2)

@@ -272,6 +272,29 @@ A matching report is not evidence that the acknowledgement is authentic or that 
 
 
 
+### Review an alert when the original acknowledgement is missing
+
+If the relay lost the response or never stored it, do not manufacture a historical
+acknowledgement from a new simulation. Inspect the original alert offline instead:
+
+```bash
+python archive_report.py --missing-ack-alert examples/archive/mt5-alert.json
+python archive_report.py --missing-ack-alert examples/archive/solana-alert.json --review-summary
+```
+
+The report explicitly marks the historical outcome as unknown, includes the current
+offline inspection (normalized simulation intent or validation rejection), and records
+a mandatory review reason. A current rejection does not establish that the original
+alert was rejected. Exit 3 always indicates outstanding review, even without
+`--require-clear-review`; exit 1 indicates an unreadable or invalid input file or
+an inspection error. The original alert is unchanged, and no credentials, live
+adapter, quote request, notification, or external server is used.
+
+Keep the full report private. The optional redacted summary retains the current
+status, HTTP status and platform, but omits values, issue details and file paths.
+Review the original relay records and, for MT5, terminal or broker records before
+considering any retry. The report does not establish delivery or execution.
+
 ### Reconcile multiple archived alert pairs offline
 
 Try the checked-in [synthetic archive examples](examples/archive/) first, without a running server, API key, broker or quote provider:
