@@ -328,7 +328,24 @@ python archive_report.py --manifest archive/manifest.json
 
 The report contains counts of `matched`, `mismatched` and `invalid` pairs, and the named cases in manifest order. Each valid case contains the same report as the single-pair command, including mismatched field names and MT5 reconciliation guidance for partial or unknown outcomes. A manifest can mix saved simulated, partial/unknown and quote-only acknowledgements. An invalid pair gets a redacted diagnostic; later cases still run. Exit 0 means every pair matched; exit 2 means at least one mismatch and no invalid pairs; exit 1 means at least one invalid pair or an invalid manifest. A match does not authenticate an acknowledgement, establish execution, or permit a retry.
 
-The separate `review_queue` lists case names and machine-readable reasons in manifest order: `mt5_reconciliation_required` (partial or unknown acknowledgement, even if intent matched), `intent_mismatch` (compare the saved and expected fields), `validation_mismatch` (inspect changed validation behavior), `correlation_mismatch` (check the archived header pairing), or `invalid_pair` (inspect the redacted diagnostic and original evidence). A case can have multiple reasons. The queue is empty when no such cases are identified. It is an offline review aid, not a dispatch or retry list; the comparison status and exit codes remain unchanged. Always inspect the queue even when the command exits 0.
+To include alerts whose response was never saved, use an explicit JSON null instead of an acknowledgement filename:
+
+```json
+[
+  {"name":"mt5-missing","alert":"mt5-alert.json","ack":null},
+  {"name":"solana-quote","alert":"solana-alert.json","ack":"solana-quote.json"}
+]
+```
+
+Try the synthetic example:
+
+```bash
+python archive_report.py --manifest examples/archive/missing.json --review-summary
+```
+
+This reports `status: needs_review` and exits 3 even without `--require-clear-review`: one match and two missing acknowledgements (a currently accepted alert and a currently rejected alert). A manifest containing explicit nulls adds a `missing_acknowledgement` count. These cases are not comparisons: their historical outcome is unknown, they always enter the review queue, and redacted summaries show only current status, HTTP status and platform, with `mismatched_fields: null`. A missing or unreadable filename remains invalid evidence, not an explicit missing acknowledgement. Do not supply correlation metadata when `ack` is null. Exit 1 for invalid evidence and exit 2 for a mismatch still take precedence over exit 3; all cases remain in the report. Existing saved-pair-only manifests retain their report shape and exit behavior.
+
+The separate `review_queue` lists case names and machine-readable reasons in manifest order: `mt5_reconciliation_required` (partial or unknown acknowledgement, even if intent matched), `intent_mismatch` (compare the saved and expected fields), `validation_mismatch` (inspect changed validation behavior), `correlation_mismatch` (check the archived header pairing), `missing_acknowledgement` (recover the original response or reconcile with the relay and relevant terminal or broker records), or `invalid_pair` (inspect the redacted diagnostic and original evidence). A case can have multiple reasons. The queue is empty when no such cases are identified. It is an offline review aid, not a dispatch or retry list; the comparison status and exit codes remain unchanged. Always inspect the queue even when the command exits 0.
 
 For automated review workflows, opt into `--require-clear-review` on either a single pair or a manifest:
 
@@ -367,7 +384,7 @@ python archive_report.py --manifest examples/archive/correlation.json --review-s
 
 It exits 2 with two matched cases and one correlation mismatch. The labels are fabricated, and matching archived IDs do not authenticate the evidence, establish unique delivery, prove execution, or permit a retry.
 
-Use 1 to 32 cases, with unique non-secret names (1 to 64 ASCII letters, digits, dots, underscores or hyphens, beginning with a letter or digit). The manifest is limited to 16 KiB; alert and acknowledgement size limits remain unchanged. Both paths must be relative to and resolve inside the manifest's directory. Invalid manifest structure is rejected before processing; missing or invalid individual files are reported per case. The command never changes input files, calls execution adapters or makes external requests. Keep the report private: valid cases contain selected saved intent and quote or partial-fill fields.
+Use 1 to 32 cases, with unique non-secret names (1 to 64 ASCII letters, digits, dots, underscores or hyphens, beginning with a letter or digit). The manifest is limited to 16 KiB; alert and acknowledgement size limits remain unchanged. All supplied file paths must be relative to and resolve inside the manifest's directory. Invalid manifest structure is rejected before processing; missing or invalid individual files are reported per case. The command never changes input files, calls execution adapters or makes external requests. Keep the report private: valid cases contain selected saved intent and quote or partial-fill fields.
 
 ### Correlate relay requests with acknowledgements
 

@@ -1,0 +1,17 @@
+[
+  {
+    "name": "mt5-missing",
+    "alert": "mt5-alert.json",
+    "ack": null
+  },
+  {
+    "name": "solana-quote",
+    "alert": "solana-alert.json",
+    "ack": "solana-quote.json"
+  },
+  {
+    "name": "rejected-now-missing",
+    "alert": "mt5-rejected-alert.json",
+    "ack": null
+  }
+]

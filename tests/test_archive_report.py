@@ -239,10 +239,11 @@ class ArchiveReportTests(unittest.TestCase):
             cases = []
             for name, alert, saved in entries:
                 (root / f"{name}.alert.json").write_bytes(alert)
-                raw = saved if isinstance(saved, bytes) else json.dumps(saved).encode()
-                (root / f"{name}.ack.json").write_bytes(raw)
+                if saved is not None:
+                    raw = saved if isinstance(saved, bytes) else json.dumps(saved).encode()
+                    (root / f"{name}.ack.json").write_bytes(raw)
                 cases.append({"name": name, "alert": f"{name}.alert.json",
-                              "ack": f"{name}.ack.json"})
+                              "ack": None if saved is None else f"{name}.ack.json"})
             path = root / "batch.json"
             path.write_text(json.dumps(cases if manifest is None else manifest), encoding="utf-8")
             before = {p.name: p.read_bytes() for p in root.iterdir()}
@@ -488,6 +489,75 @@ class ArchiveReportTests(unittest.TestCase):
         self.assertEqual((code, error), (1, ""))
         self.assertEqual(json.loads(output)["counts"], {"matched": 1, "mismatched": 0, "invalid": 1})
         self.assertNotIn("private.json", output)
+
+    def test_batch_missing_acknowledgements_require_review_even_without_flag(self):
+        entries = [
+            ("private-mt5", MT5_ALERT, None),
+            ("private-quote", SOLANA_ALERT, quote_ack()),
+            ("private-rejected", b'{"engine":"mt5","engine":"private"}', None),
+            ("private-solana", SOLANA_ALERT, None),
+        ]
+        for options in ((), ("--require-clear-review",), ("--review-summary",)):
+            with self.subTest(options=options):
+                code, output, error = self.run_batch(entries, options=options)
+                self.assertEqual((code, error), (3, ""))
+                report = json.loads(output)
+                self.assertEqual(report["status"], "needs_review")
+                self.assertEqual(report["counts"], {
+                    "matched": 1, "mismatched": 0, "invalid": 0,
+                    "missing_acknowledgement": 3})
+                self.assertEqual([c["status"] for c in report["cases"]],
+                                 ["missing_acknowledgement", "matched",
+                                  "missing_acknowledgement", "missing_acknowledgement"])
+                self.assertEqual([item["reasons"] for item in report["review_queue"]],
+                                 [["missing_acknowledgement"]] * 3)
+                for index, http_status, platform in ((0, 200, "MT5"), (2, 422, None),
+                                                      (3, 200, "Solana")):
+                    case = report["cases"][index]
+                    if "--review-summary" in options:
+                        self.assertEqual(case["historical_outcome"], "unknown")
+                        self.assertEqual(case["current_http_status"], http_status)
+                        self.assertEqual(case["platform"], platform)
+                        self.assertIsNone(case["mismatched_fields"])
+                    else:
+                        detail = case["report"]
+                        self.assertEqual(detail["historical_outcome"], "unknown")
+                        self.assertTrue(detail["reconciliation_required"])
+                        self.assertEqual(detail["current_inspection"]["http_status"], http_status)
+                        self.assertNotIn("context_comparison", detail)
+                if "--review-summary" in options:
+                    self.assertEqual([item["index"] for item in report["review_queue"]], [1, 3, 4])
+                    for value in ("private", "EURUSD", TOKEN, "100000000",
+                                  "9223372036854775807", "duplicate_json_key"):
+                        self.assertNotIn(value, output)
+
+    def test_batch_missing_acknowledgement_preserves_error_precedence(self):
+        entries = [("absent", MT5_ALERT, None),
+                   ("different", MT5_ALERT.replace(b'"volume":1', b'"volume":2'),
+                    simulated_ack("MT5"))]
+        for extra, expected in (([], 2), ([("bad", b"", None)], 1)):
+            with self.subTest(expected=expected):
+                code, output, error = self.run_batch(entries + extra, options=("--review-summary",))
+                self.assertEqual((code, error), (expected, ""))
+                report = json.loads(output)
+                self.assertEqual(report["counts"], {
+                    "matched": 0, "mismatched": 1, "invalid": int(expected == 1),
+                    "missing_acknowledgement": 1})
+                self.assertEqual(report["review_queue"][0], {
+                    "index": 1, "reasons": ["missing_acknowledgement"]})
+
+    def test_batch_missing_acknowledgement_requires_explicit_null(self):
+        entries = [("one", MT5_ALERT, None)]
+        base = {"name": "one", "alert": "one.alert.json", "ack": None}
+        code, output, error = self.run_batch(entries, manifest=[{**base, "ack": "absent.json"}])
+        self.assertEqual((code, error), (1, ""))
+        self.assertEqual(json.loads(output)["counts"], {"matched": 0, "mismatched": 0, "invalid": 1})
+        for entry in ({"name": "one", "alert": "one.alert.json"},
+                      {**base, "correlation": {"request_id": "id", "acknowledgement_id": "id"}}):
+            with self.subTest(entry=entry):
+                code, output, error = self.run_batch(entries, manifest=[entry])
+                self.assertEqual((code, output), (1, ""))
+                self.assertIn("Manifest case 1", error)
 
     def test_missing_acknowledgement_review(self):
         for alert, current_status, platform, expected_http in (

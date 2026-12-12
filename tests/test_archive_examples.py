@@ -29,6 +29,10 @@ class ArchiveExamplesTests(unittest.TestCase):
              [{"name": "changed-validation", "reasons": ["validation_mismatch"]}]),
             ("correlation", 2, (2, 1, 0),
              [{"name": "wrong-id", "reasons": ["correlation_mismatch"]}]),
+            ("missing", 3, (1, 0, 0, 2), [
+                {"name": "mt5-missing", "reasons": ["missing_acknowledgement"]},
+                {"name": "rejected-now-missing", "reasons": ["missing_acknowledgement"]},
+            ]),
         ]
         with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1",
                                      "WEDGE_ENABLE_SOLANA_QUOTES": "1"}), \
@@ -48,10 +52,14 @@ class ArchiveExamplesTests(unittest.TestCase):
                     self.assertNotIn("Archive report failed:", stderr.getvalue())
                     report = json.loads(stdout.getvalue())
                     self.assertEqual(report["counts"], dict(zip(
-                        ("matched", "mismatched", "invalid"), counts)))
+                        ("matched", "mismatched", "invalid", "missing_acknowledgement"), counts)))
                     self.assertEqual(report["review_queue"], queue)
                     self.assertEqual([case["name"] for case in report["cases"]],
                                      [case["name"] for case in json.loads(before[f"{name}.json"])])
+                    if name == "missing":
+                        self.assertEqual(report["status"], "needs_review")
+                        self.assertEqual(report["cases"][0]["report"]["historical_outcome"], "unknown")
+                        self.assertEqual(report["cases"][2]["report"]["current_inspection"]["http_status"], 422)
                     if name in ("mismatch", "mixed"):
                         self.assertEqual(report["cases"][3]["report"]["context_comparison"],
                                          {"status": "mismatched", "mismatched_fields": ["requested_volume"]})

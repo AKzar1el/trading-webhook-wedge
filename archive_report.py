@@ -135,6 +135,8 @@ def _error_message(exc):
 def _review_reasons(report, status):
     if status == "invalid":
         return ["invalid_pair"]
+    if status == "missing_acknowledgement":
+        return ["missing_acknowledgement"]
     reasons = []
     if report.get("reconciliation_required") is True:
         reasons.append("mt5_reconciliation_required")
@@ -161,7 +163,15 @@ def _review_summary(report, manifest):
         case_status = case["status"]
         detail = case.get("report", {})
         summary = {"index": index, "status": case_status}
-        if case_status != "invalid":
+        if case_status == "missing_acknowledgement":
+            current = detail["current_inspection"]
+            summary.update(platform=current.get("platform"),
+                           acknowledgement_status=detail["status"],
+                           historical_outcome=detail["historical_outcome"],
+                           current_status=current["status"],
+                           current_http_status=current["http_status"],
+                           mismatched_fields=None)
+        elif case_status != "invalid":
             summary.update(platform=detail["platform"],
                            acknowledgement_status=detail["status"],
                            mismatched_fields=detail["context_comparison"]["mismatched_fields"])
@@ -180,7 +190,7 @@ def _review_summary(report, manifest):
 
 
 def report_from_manifest(manifest_file):
-    """Reconcile a bounded set of saved pairs without losing later outcomes."""
+    """Reconcile a bounded set of archived records without losing later outcomes."""
     try:
         path = Path(manifest_file).resolve(strict=True)
         if not path.is_file():
@@ -204,22 +214,29 @@ def report_from_manifest(manifest_file):
         names.add(entry["name"])
         if "correlation" in entry:
             correlation = entry["correlation"]
-            if (not isinstance(correlation, dict)
+            if (entry["ack"] is None or not isinstance(correlation, dict)
                     or set(correlation) != {"request_id", "acknowledgement_id"}
                     or not all(isinstance(value, str) and re.fullmatch(REQUEST_ID_PATTERN, value)
                                for value in correlation.values())):
                 raise RehearsalError(f"Manifest case {index}: invalid correlation metadata.")
 
     counts = {"matched": 0, "mismatched": 0, "invalid": 0}
+    # Keep the existing report shape for manifests containing only saved pairs.
+    if any(entry["ack"] is None for entry in entries):
+        counts["missing_acknowledgement"] = 0
     cases = []
     review_queue = []
     for entry in entries:
         case = {"name": entry["name"]}
         try:
-            ack = _suite_fixture(path.parent, entry["ack"])
             alert = _suite_fixture(path.parent, entry["alert"])
-            report = report_from_alert(ack, alert)
-            status = report["context_comparison"]["status"]
+            if entry["ack"] is None:
+                report = report_missing_acknowledgement(alert)
+                status = "missing_acknowledgement"
+            else:
+                ack = _suite_fixture(path.parent, entry["ack"])
+                report = report_from_alert(ack, alert)
+                status = report["context_comparison"]["status"]
             if "correlation" in entry:
                 correlation = entry["correlation"]
                 correlation_status = (
@@ -237,7 +254,9 @@ def report_from_manifest(manifest_file):
         cases.append({**case, "status": status})
         if reasons:
             review_queue.append({"name": entry["name"], "reasons": reasons})
-    status = "invalid" if counts["invalid"] else "mismatched" if counts["mismatched"] else "matched"
+    status = ("invalid" if counts["invalid"] else
+              "mismatched" if counts["mismatched"] else
+              "needs_review" if counts.get("missing_acknowledgement") else "matched")
     return {"status": status, "counts": counts, "review_queue": review_queue,
             "cases": cases}
 
@@ -246,7 +265,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ack_file", nargs="?", help="Saved simulated, MT5 partial/unknown, Solana quote-only or 422 validation body.")
     parser.add_argument("alert_file", nargs="?", help="Original raw webhook alert (up to 16 KiB).")
-    parser.add_argument("--manifest", help="JSON manifest of named archived alert and acknowledgement pairs.")
+    parser.add_argument("--manifest", help="JSON manifest of archived alerts with saved or explicitly missing acknowledgements.")
     parser.add_argument("--missing-ack-alert",
                         help="Review an original alert with no saved acknowledgement (always requires review).")
     parser.add_argument("--require-clear-review", action="store_true",
@@ -286,7 +305,7 @@ def main(argv=None):
     print(json.dumps(report, indent=2, allow_nan=False))
     if args.require_clear_review and status == "matched" and needs_review:
         return 3
-    return {"matched": 0, "mismatched": 2, "invalid": 1}[status]
+    return {"matched": 0, "mismatched": 2, "invalid": 1, "needs_review": 3}[status]
 
 
 if __name__ == "__main__":
