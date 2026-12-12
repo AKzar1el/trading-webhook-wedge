@@ -117,6 +117,14 @@ To check the bundled application without running a server or configuring a key, 
 
 ### Run the local relay rehearsal
 
+For a one-command check of the actual local HTTP integration, run after installing the dependencies:
+
+```bash
+python local_relay_smoke.py
+```
+
+This starts a disposable Uvicorn server on an OS-assigned loopback port, runs the actual rehearsal CLI preflight and all six checked-in example cases over HTTP, and shuts the server down. It uses a fresh temporary key and disables live execution, quotes, notifications and outbound HTTP from the server. No existing server or configured key is required. Exit 0 confirms the preflight and all six cases passed; exit 1 indicates a failed smoke check. CI runs this separately from the mocked/ASGI unit tests on Linux and Windows. It verifies the local HTTP path, not production relay routing or broker connectivity.
+
 With the server running on `127.0.0.1` and the same `WEDGE_API_KEY` set in a second shell, run:
 
 ```bash
