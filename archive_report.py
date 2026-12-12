@@ -237,8 +237,8 @@ def _review_summary(report, manifest):
                 if "saved_body_error" in detail:
                     summary["saved_body_error"] = detail["saved_body_error"]
                     summary["current_body_error"] = detail["current_body_error"]
-            if "correlation_comparison" in detail:
-                summary["correlation_status"] = detail["correlation_comparison"]["status"]
+        if "correlation_comparison" in detail:
+            summary["correlation_status"] = detail["correlation_comparison"]["status"]
         if "correlation_reused_with" in case:
             summary["correlation_reused_with"] = case["correlation_reused_with"]
         summaries.append(summary)
@@ -276,8 +276,10 @@ def report_from_manifest(manifest_file):
         names.add(entry["name"])
         if "correlation" in entry:
             correlation = entry["correlation"]
-            if (entry["ack"] is None or not isinstance(correlation, dict)
-                    or set(correlation) != {"request_id", "acknowledgement_id"}
+            required_ids = ({"request_id"} if entry["ack"] is None else
+                            {"request_id", "acknowledgement_id"})
+            if (not isinstance(correlation, dict)
+                    or set(correlation) != required_ids
                     or not all(isinstance(value, str) and re.fullmatch(REQUEST_ID_PATTERN, value)
                                for value in correlation.values())):
                 raise RehearsalError(f"Manifest case {index}: invalid correlation metadata.")
@@ -305,6 +307,7 @@ def report_from_manifest(manifest_file):
             if "correlation" in entry:
                 correlation = entry["correlation"]
                 correlation_status = (
+                    "acknowledgement_missing" if entry["ack"] is None else
                     "matched" if correlation["request_id"] == correlation["acknowledgement_id"]
                     else "mismatched")
                 report["correlation_comparison"] = {"status": correlation_status}

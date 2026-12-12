@@ -660,6 +660,47 @@ class ArchiveReportTests(unittest.TestCase):
                 self.assertEqual(report["review_queue"][0], {
                     "index": 1, "reasons": ["missing_acknowledgement"]})
 
+    def test_missing_acknowledgement_request_ids_participate_in_reuse_review(self):
+        entries = [
+            ("absent", MT5_ALERT, None),
+            ("saved", SOLANA_ALERT, quote_ack()),
+            ("absent-again", MT5_ALERT, None),
+            ("unique", MT5_ALERT, None),
+        ]
+        manifest = [
+            {"name": name, "alert": f"{name}.alert.json",
+             "ack": None if saved is None else f"{name}.ack.json",
+             "correlation": {"request_id": identifier, **(
+                 {"acknowledgement_id": identifier} if saved is not None else {})}}
+            for (name, _, saved), identifier in zip(
+                entries, ("private:shared", "private:shared", "private:shared", "private:unique"))
+        ]
+        for options in ((), ("--review-summary", "--require-clear-review")):
+            with self.subTest(options=options):
+                code, output, error = self.run_batch(entries, manifest=manifest, options=options)
+                self.assertEqual((code, error), (3, ""))
+                report = json.loads(output)
+                self.assertEqual(report["status"], "needs_review")
+                self.assertEqual(report["counts"], {
+                    "matched": 1, "mismatched": 0, "invalid": 0,
+                    "missing_acknowledgement": 3})
+                cases = report["cases"]
+                self.assertEqual([case.get("correlation_reused_with") for case in cases],
+                                 [[2, 3], [1, 3], [1, 2], None])
+                redacted = "--review-summary" in options
+                statuses = [case["correlation_status"] if redacted else
+                            case["report"]["correlation_comparison"]["status"]
+                            for case in cases]
+                self.assertEqual(statuses, ["acknowledgement_missing", "matched",
+                                           "acknowledgement_missing", "acknowledgement_missing"])
+                self.assertEqual([item["reasons"] for item in report["review_queue"]], [
+                    ["missing_acknowledgement", "correlation_reuse"], ["correlation_reuse"],
+                    ["missing_acknowledgement", "correlation_reuse"], ["missing_acknowledgement"]])
+                for index in (0, 2, 3):
+                    detail = cases[index] if redacted else cases[index]["report"]
+                    self.assertEqual(detail["historical_outcome"], "unknown")
+                self.assertNotIn("private:", output)
+
     def test_batch_missing_acknowledgement_requires_explicit_null(self):
         entries = [("one", MT5_ALERT, None)]
         base = {"name": "one", "alert": "one.alert.json", "ack": None}
@@ -667,7 +708,14 @@ class ArchiveReportTests(unittest.TestCase):
         self.assertEqual((code, error), (1, ""))
         self.assertEqual(json.loads(output)["counts"], {"matched": 0, "mismatched": 0, "invalid": 1})
         for entry in ({"name": "one", "alert": "one.alert.json"},
-                      {**base, "correlation": {"request_id": "id", "acknowledgement_id": "id"}}):
+                      {**base, "correlation": {"request_id": "id", "acknowledgement_id": "id"}},
+                      {**base, "correlation": {"request_id": "id", "acknowledgement_id": None}},
+                      {**base, "correlation": {"request_id": "private bad"}},
+                      {**base, "correlation": {"request_id": True}},
+                      {**base, "correlation": {"request_id": ""}},
+                      {**base, "correlation": {"request_id": "a" * 129}},
+                      {**base, "correlation": {"acknowledgement_id": "id"}},
+                      {**base, "correlation": {}}):
             with self.subTest(entry=entry):
                 code, output, error = self.run_batch(entries, manifest=[entry])
                 self.assertEqual((code, output), (1, ""))

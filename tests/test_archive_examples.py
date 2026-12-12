@@ -33,6 +33,10 @@ class ArchiveExamplesTests(unittest.TestCase):
                 {"name": "mt5-shared", "reasons": ["correlation_reuse"]},
                 {"name": "solana-shared", "reasons": ["correlation_reuse"]},
             ]),
+            ("missing-correlation", 3, (1, 0, 0, 1), [
+                {"name": "mt5-missing", "reasons": ["missing_acknowledgement", "correlation_reuse"]},
+                {"name": "solana-shared", "reasons": ["correlation_reuse"]},
+            ]),
             ("missing", 3, (1, 0, 0, 2), [
                 {"name": "mt5-missing", "reasons": ["missing_acknowledgement"]},
                 {"name": "rejected-now-missing", "reasons": ["missing_acknowledgement"]},
@@ -64,6 +68,11 @@ class ArchiveExamplesTests(unittest.TestCase):
                         self.assertEqual(report["cases"][0]["correlation_reused_with"], [2])
                         self.assertEqual(report["cases"][1]["correlation_reused_with"], [1])
                         self.assertNotIn("correlation_reused_with", report["cases"][2])
+                    if name == "missing-correlation":
+                        self.assertEqual(report["cases"][0]["correlation_reused_with"], [2])
+                        self.assertEqual(report["cases"][1]["correlation_reused_with"], [1])
+                        self.assertEqual(report["cases"][0]["report"]["correlation_comparison"],
+                                         {"status": "acknowledgement_missing"})
                     if name == "missing":
                         self.assertEqual(report["status"], "needs_review")
                         self.assertEqual(report["cases"][0]["report"]["historical_outcome"], "unknown")

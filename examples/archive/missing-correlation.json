@@ -1,0 +1,19 @@
+[
+  {
+    "name": "mt5-missing",
+    "alert": "mt5-alert.json",
+    "ack": null,
+    "correlation": {
+      "request_id": "sample:shared"
+    }
+  },
+  {
+    "name": "solana-shared",
+    "alert": "solana-alert.json",
+    "ack": "solana-quote.json",
+    "correlation": {
+      "request_id": "sample:shared",
+      "acknowledgement_id": "sample:shared"
+    }
+  }
+]
