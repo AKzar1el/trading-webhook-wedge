@@ -101,6 +101,67 @@ class ArchiveReportTests(unittest.TestCase):
                     "mismatched_fields": mismatches})
                 self.assertNotIn("private", output)
 
+    def test_saved_body_guard_rejections_compare_all_known_reasons(self):
+        cases = (
+            (b"\xff", "invalid_utf8", "Webhook body must be UTF-8 JSON without a BOM."),
+            (b"[" * 65 + b"]" * 65, "json_depth", "Webhook JSON exceeds 64 nesting levels."),
+            (b'{"volume":' + b"9" * 641 + b"}", "integer_digits",
+             "Webhook JSON exceeds the integer digit limit."),
+        )
+        for alert, reason, message in cases:
+            for summary in (False, True):
+                with self.subTest(reason=reason, summary=summary):
+                    options = ("--review-summary",) if summary else ()
+                    code, output, error = self.run_report(alert, {"detail": message}, *options)
+                    self.assertEqual((code, error), (0, ""))
+                    report = json.loads(output)
+                    detail = report["cases"][0] if summary else report
+                    self.assertEqual(detail["current_http_status"], 400)
+                    self.assertEqual(detail["saved_body_error"], reason)
+                    self.assertEqual(detail["current_body_error"], reason)
+                    self.assertNotIn(message, output)
+
+    def test_changed_body_guard_rejection_and_unsupported_evidence(self):
+        message = "Webhook body must be UTF-8 JSON without a BOM."
+        for alert, status, reason, fields in (
+            (b"[" * 65 + b"]" * 65, 400, "json_depth", ["body_error"]),
+            (b'{"engine":', 422, None, ["validation_outcome"]),
+            (MT5_ALERT, 200, None, ["validation_outcome"]),
+        ):
+            with self.subTest(status=status):
+                code, output, error = self.run_report(alert, {"detail": message})
+                self.assertEqual((code, error), (2, ""))
+                report = json.loads(output)
+                self.assertEqual(report["current_http_status"], status)
+                self.assertEqual(report["current_body_error"], reason)
+                self.assertEqual(report["context_comparison"]["mismatched_fields"], fields)
+                self.assertNotIn(message, output)
+        for saved in ({"detail": "private text"}, {"detail": message, "input": "private"},
+                      b'{"detail":"private","detail":"' + message.encode() + b'"}'):
+            with self.subTest(saved=saved):
+                code, output, error = self.run_report(b"\xff", saved)
+                self.assertEqual((code, output), (1, ""))
+                self.assertNotIn("private", error)
+
+    def test_body_guard_batch_review_preserves_invalid_precedence_and_redaction(self):
+        saved = {"detail": "Webhook JSON exceeds 64 nesting levels."}
+        cases = [("private-same", b"[" * 65 + b"]" * 65, saved),
+                 ("private-changed", b"\xff", saved),
+                 ("private-invalid", MT5_ALERT, {"detail": "private error"}),
+                 ("private-normal", SOLANA_ALERT, simulated_ack("Solana"))]
+        code, output, error = self.run_batch(
+            cases, options=("--review-summary", "--require-clear-review"))
+        self.assertEqual((code, error), (1, ""))
+        report = json.loads(output)
+        self.assertEqual(report["counts"], {"matched": 2, "mismatched": 1, "invalid": 1})
+        self.assertEqual(report["review_queue"], [
+            {"index": 2, "reasons": ["validation_mismatch"]},
+            {"index": 3, "reasons": ["invalid_pair"]}])
+        self.assertEqual(report["cases"][1]["saved_body_error"], "json_depth")
+        self.assertEqual(report["cases"][1]["current_body_error"], "invalid_utf8")
+        self.assertNotIn("private", output)
+        self.assertNotIn(TOKEN, output)
+
     def test_saved_rejection_counts_multiplicity_and_validates_evidence(self):
         duplicate = b'{"engine":"mt5","engine":"solana"}'
         issue = {"loc": ["body"], "type": "duplicate_json_key", "msg": "private"}

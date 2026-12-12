@@ -11,23 +11,56 @@ import reconciliation_report
 from http_framing import REQUEST_ID_PATTERN
 from json_limits import decode_json_wire_text
 from relay_rehearsal import (
-    RehearsalError, _CASE_NAME, _MAX_SUITE_CASES, _in_process_client,
+    RehearsalError, _BODY_ERRORS, _CASE_NAME, _MAX_SUITE_CASES, _in_process_client,
     _decode_response, _issue_keys, _read_fixture, _suite_fixture, _unique_object,
     capture_simulation, inspect_alert,
 )
 
 
 def _saved_rejection(raw):
-    """Recognize only bounded, unambiguous 422-shaped validation bodies."""
+    """Recognize bounded, unambiguous validation and known body-guard errors."""
     if len(raw) > reconciliation_report.MAX_BYTES:
         return None
     try:
         body = _decode_response(raw)
     except (ValueError, RecursionError):
         return None
-    if not isinstance(body, dict) or set(body) != {"detail"} or not isinstance(body["detail"], list):
+    if not isinstance(body, dict) or set(body) != {"detail"}:
         return None
-    return _issue_keys(body["detail"], response=True)
+    if isinstance(body["detail"], list):
+        return 422, _issue_keys(body["detail"], response=True)
+    reason = _body_error_reason(body["detail"])
+    return (400, reason) if reason is not None else None
+
+
+def _body_error_reason(detail):
+    return next((reason for reason, message in _BODY_ERRORS.items()
+                 if detail == message), None)
+
+
+def _compare_body_rejection(alert, saved_reason):
+    with _in_process_client() as (client, key):
+        current = inspect_alert(client, key, alert)
+    status = current["http_status"]
+    reason = _body_error_reason(current["error"]) if status == 400 else None
+    if status == 400 and reason is None:
+        raise RehearsalError("Archive: unexpected current body-guard response.")
+    mismatches = (["validation_outcome"] if status != 400 else
+                  ["body_error"] if reason != saved_reason else [])
+    return {
+        "source": "saved_acknowledgement_unverified",
+        "status": "rejected",
+        "platform": None,
+        "saved_body_error": saved_reason,
+        "current_http_status": status,
+        "current_body_error": reason,
+        "context_comparison": {"status": "mismatched" if mismatches else "matched",
+                               "mismatched_fields": mismatches},
+        "comparison_source": "archived_alert_current_simulation",
+        "comparison_note": ("Only recognized body-guard reasons are compared. "
+                            "The saved body does not establish historical HTTP status, "
+                            "authenticity, execution, or permission to retry."),
+    }
 
 
 def _compare_rejection(alert, saved_issues):
@@ -58,9 +91,12 @@ def report_from_alert(ack_file, alert_file):
     alert = _read_fixture(alert_file, "Alert")
     with Path(ack_file).open("rb") as file:
         ack = file.read(reconciliation_report.MAX_BYTES + 1)
-        saved_issues = _saved_rejection(ack)
-        if saved_issues is not None:
-            return _compare_rejection(alert, saved_issues)
+        rejection = _saved_rejection(ack)
+        if rejection is not None:
+            saved_status, saved_value = rejection
+            if saved_status == 400:
+                return _compare_body_rejection(alert, saved_value)
+            return _compare_rejection(alert, saved_value)
         with _in_process_client() as (client, key):
             simulation = capture_simulation(client, key, alert)
         platform = simulation["platform"]
@@ -177,6 +213,9 @@ def _review_summary(report, manifest):
                            mismatched_fields=detail["context_comparison"]["mismatched_fields"])
             if detail["status"] == "rejected":
                 summary["current_http_status"] = detail["current_http_status"]
+                if "saved_body_error" in detail:
+                    summary["saved_body_error"] = detail["saved_body_error"]
+                    summary["current_body_error"] = detail["current_body_error"]
             if "correlation_comparison" in detail:
                 summary["correlation_status"] = detail["correlation_comparison"]["status"]
         summaries.append(summary)
@@ -263,7 +302,7 @@ def report_from_manifest(manifest_file):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("ack_file", nargs="?", help="Saved simulated, MT5 partial/unknown, Solana quote-only or 422 validation body.")
+    parser.add_argument("ack_file", nargs="?", help="Saved simulated, MT5 partial/unknown, Solana quote-only or recognized 400/422 validation body.")
     parser.add_argument("alert_file", nargs="?", help="Original raw webhook alert (up to 16 KiB).")
     parser.add_argument("--manifest", help="JSON manifest of archived alerts with saved or explicitly missing acknowledgements.")
     parser.add_argument("--missing-ack-alert",
