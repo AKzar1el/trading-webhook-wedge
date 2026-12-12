@@ -2,11 +2,13 @@
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
 import quote_report
 import reconciliation_report
+from http_framing import REQUEST_ID_PATTERN
 from json_limits import decode_json_wire_text
 from relay_rehearsal import (
     RehearsalError, _CASE_NAME, _MAX_SUITE_CASES, _in_process_client,
@@ -113,9 +115,11 @@ def _review_reasons(report, status):
     reasons = []
     if report.get("reconciliation_required") is True:
         reasons.append("mt5_reconciliation_required")
-    if status == "mismatched":
+    if report["context_comparison"]["status"] == "mismatched":
         reasons.append("validation_mismatch" if report.get("status") == "rejected"
                        else "intent_mismatch")
+    if report.get("correlation_comparison", {}).get("status") == "mismatched":
+        reasons.append("correlation_mismatch")
     return reasons
 
 
@@ -140,6 +144,8 @@ def _review_summary(report, manifest):
                            mismatched_fields=detail["context_comparison"]["mismatched_fields"])
             if detail["status"] == "rejected":
                 summary["current_http_status"] = detail["current_http_status"]
+            if "correlation_comparison" in detail:
+                summary["correlation_status"] = detail["correlation_comparison"]["status"]
         summaries.append(summary)
         reasons = _review_reasons(detail, case_status)
         if reasons:
@@ -164,13 +170,22 @@ def report_from_manifest(manifest_file):
         raise RehearsalError(f"Manifest must contain 1 to {_MAX_SUITE_CASES} cases.")
     names = set()
     for index, entry in enumerate(entries, 1):
-        if (not isinstance(entry, dict) or set(entry) != {"name", "alert", "ack"}
+        if (not isinstance(entry, dict)
+                or set(entry) not in ({"name", "alert", "ack"},
+                                      {"name", "alert", "ack", "correlation"})
                 or not isinstance(entry["name"], str)
                 or not _CASE_NAME.fullmatch(entry["name"])):
             raise RehearsalError(f"Manifest case {index}: expected name, alert and ack.")
         if entry["name"] in names:
             raise RehearsalError(f"Manifest case {index}: duplicate case name.")
         names.add(entry["name"])
+        if "correlation" in entry:
+            correlation = entry["correlation"]
+            if (not isinstance(correlation, dict)
+                    or set(correlation) != {"request_id", "acknowledgement_id"}
+                    or not all(isinstance(value, str) and re.fullmatch(REQUEST_ID_PATTERN, value)
+                               for value in correlation.values())):
+                raise RehearsalError(f"Manifest case {index}: invalid correlation metadata.")
 
     counts = {"matched": 0, "mismatched": 0, "invalid": 0}
     cases = []
@@ -182,6 +197,14 @@ def report_from_manifest(manifest_file):
             alert = _suite_fixture(path.parent, entry["alert"])
             report = report_from_alert(ack, alert)
             status = report["context_comparison"]["status"]
+            if "correlation" in entry:
+                correlation = entry["correlation"]
+                correlation_status = (
+                    "matched" if correlation["request_id"] == correlation["acknowledgement_id"]
+                    else "mismatched")
+                report["correlation_comparison"] = {"status": correlation_status}
+                if correlation_status == "mismatched":
+                    status = "mismatched"
             case["report"] = report
         except (OSError, ValueError, RehearsalError) as exc:
             status = "invalid"

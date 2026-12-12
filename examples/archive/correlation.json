@@ -1,0 +1,25 @@
+[
+  {
+    "name": "same-id",
+    "alert": "mt5-alert.json",
+    "ack": "mt5-simulated.json",
+    "correlation": {
+      "request_id": "sample:001",
+      "acknowledgement_id": "sample:001"
+    }
+  },
+  {
+    "name": "wrong-id",
+    "alert": "mt5-alert.json",
+    "ack": "mt5-simulated.json",
+    "correlation": {
+      "request_id": "sample:002",
+      "acknowledgement_id": "sample:003"
+    }
+  },
+  {
+    "name": "no-id",
+    "alert": "solana-alert.json",
+    "ack": "solana-quote.json"
+  }
+]

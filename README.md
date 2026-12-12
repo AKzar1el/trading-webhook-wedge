@@ -305,7 +305,7 @@ python archive_report.py --manifest archive/manifest.json
 
 The report contains counts of `matched`, `mismatched` and `invalid` pairs, and the named cases in manifest order. Each valid case contains the same report as the single-pair command, including mismatched field names and MT5 reconciliation guidance for partial or unknown outcomes. A manifest can mix saved simulated, partial/unknown and quote-only acknowledgements. An invalid pair gets a redacted diagnostic; later cases still run. Exit 0 means every pair matched; exit 2 means at least one mismatch and no invalid pairs; exit 1 means at least one invalid pair or an invalid manifest. A match does not authenticate an acknowledgement, establish execution, or permit a retry.
 
-The separate `review_queue` lists case names and machine-readable reasons in manifest order: `mt5_reconciliation_required` (partial or unknown acknowledgement, even if intent matched), `intent_mismatch` (compare the saved and expected fields), `validation_mismatch` (inspect changed validation behavior), or `invalid_pair` (inspect the redacted diagnostic and original evidence). A case can have multiple reasons. The queue is empty when no such cases are identified. It is an offline review aid, not a dispatch or retry list; the comparison status and exit codes remain unchanged. Always inspect the queue even when the command exits 0.
+The separate `review_queue` lists case names and machine-readable reasons in manifest order: `mt5_reconciliation_required` (partial or unknown acknowledgement, even if intent matched), `intent_mismatch` (compare the saved and expected fields), `validation_mismatch` (inspect changed validation behavior), `correlation_mismatch` (check the archived header pairing), or `invalid_pair` (inspect the redacted diagnostic and original evidence). A case can have multiple reasons. The queue is empty when no such cases are identified. It is an offline review aid, not a dispatch or retry list; the comparison status and exit codes remain unchanged. Always inspect the queue even when the command exits 0.
 
 For automated review workflows, opt into `--require-clear-review` on either a single pair or a manifest:
 
@@ -322,6 +322,27 @@ python archive_report.py --manifest examples/archive/review.json --review-summar
 ```
 
 This produces `report_format: redacted_review_summary`, the comparison counts, and each case's one-based input index, comparison status, validated platform and acknowledgement status, and mismatched field names. The review queue uses indices instead of case names. Invalid pairs retain their status and review reason, but omit diagnostics; inspect the ordinary private report for details. Symbol and mint values, amounts, prices, order tickets, magic numbers, paths, labels, and provider metadata are not emitted. A single valid pair uses the same format with index 1. Invalid single inputs and invalid manifests retain the existing redacted stderr error and exit 1. The default full report, all comparison results, and exit codes (including exit 3 with `--require-clear-review`) remain unchanged. Review even the summary before sharing: it still reveals the number and types of cases, and it does not authenticate evidence, verify execution, or authorize a retry.
+
+If the relay archived both original and echoed `X-Wedge-Request-ID` headers, add an optional `correlation` object to a manifest entry:
+
+```json
+{
+  "name": "mt5-case",
+  "alert": "mt5-alert.json",
+  "ack": "mt5-simulated.json",
+  "correlation": {"request_id": "relay-alert-001", "acknowledgement_id": "relay-alert-001"}
+}
+```
+
+Copy the values from the original request and response records independently. Both are required when the object is present and must follow the same 1-to-128 ASCII-character ID contract as ingress. Malformed metadata invalidates the manifest. For valid evidence, the report adds a separate `correlation_comparison.status` (or `correlation_status` in the redacted summary). A mismatch makes the case mismatched and adds `correlation_mismatch` to the review queue, even when intent matches. Invalid alert or acknowledgement evidence still takes precedence. Neither report emits the ID values. Entries without the object retain their previous behavior: correlation was not checked.
+
+Run the synthetic example to see two otherwise identical MT5 acknowledgements with different header pairing:
+
+```bash
+python archive_report.py --manifest examples/archive/correlation.json --review-summary --require-clear-review
+```
+
+It exits 2 with two matched cases and one correlation mismatch. The labels are fabricated, and matching archived IDs do not authenticate the evidence, establish unique delivery, prove execution, or permit a retry.
 
 Use 1 to 32 cases, with unique non-secret names (1 to 64 ASCII letters, digits, dots, underscores or hyphens, beginning with a letter or digit). The manifest is limited to 16 KiB; alert and acknowledgement size limits remain unchanged. Both paths must be relative to and resolve inside the manifest's directory. Invalid manifest structure is rejected before processing; missing or invalid individual files are reported per case. The command never changes input files, calls execution adapters or makes external requests. Keep the report private: valid cases contain selected saved intent and quote or partial-fill fields.
 

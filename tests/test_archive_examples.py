@@ -27,6 +27,8 @@ class ArchiveExamplesTests(unittest.TestCase):
             ("mixed", 1, (3, 1, 1), mixed),
             ("rejections", 2, (2, 1, 0),
              [{"name": "changed-validation", "reasons": ["validation_mismatch"]}]),
+            ("correlation", 2, (2, 1, 0),
+             [{"name": "wrong-id", "reasons": ["correlation_mismatch"]}]),
         ]
         with patch.dict(os.environ, {"WEDGE_ENABLE_LIVE_MT5": "1",
                                      "WEDGE_ENABLE_SOLANA_QUOTES": "1"}), \

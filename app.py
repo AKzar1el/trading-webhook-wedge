@@ -18,7 +18,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 # Import executors
-from http_framing import HTTPBodyTooLarge, InvalidHTTPFraming, declared_body_length
+from http_framing import HTTPBodyTooLarge, InvalidHTTPFraming, REQUEST_ID_PATTERN, declared_body_length
 from json_limits import decode_json_wire_text, exceeds_json_depth, exceeds_json_integer_digits, is_supported_json_media_type
 from mt5_executor import MAX_MT5_MAGIC_NUMBER, MAX_MT5_ORDER_TICKET, MT5ExecutionUnknown, execute_mt5_order, has_invalid_symbol_characters, is_valid_mt5_symbol, mt5_execution_mode, simulated_mt5_details
 from solana_executor import MAX_SAFE_RAW_AMOUNT, WSOL_MINT, execute_solana_swap, is_valid_mint_address, is_valid_raw_amount, solana_execution_mode, simulated_solana_details
@@ -28,7 +28,6 @@ MAX_WEBHOOK_JSON_DEPTH = 64
 MAX_WEBHOOK_INTEGER_DIGITS = 640
 WEBHOOK_BODY_TIMEOUT_SECONDS = 10.0
 REQUEST_ID_HEADER = "X-Wedge-Request-ID"
-REQUEST_ID_PATTERN = r"[A-Za-z0-9._:-]{1,128}"
 
 
 class _WebhookBodyTooLarge(Exception):

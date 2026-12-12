@@ -1,4 +1,7 @@
-"""Shared, bounded HTTP body framing validation for JSON ingress and quotes."""
+"""Shared HTTP framing and correlation header contracts."""
+
+
+REQUEST_ID_PATTERN = r"[A-Za-z0-9._:-]{1,128}"
 
 
 class InvalidHTTPFraming(ValueError):

@@ -263,6 +263,66 @@ class ArchiveReportTests(unittest.TestCase):
             self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
             return code, stdout.getvalue(), stderr.getvalue()
 
+    def test_archive_correlation_detects_mispaired_identical_intent(self):
+        entries = [
+            ("same", MT5_ALERT, simulated_ack("MT5")),
+            ("wrong", MT5_ALERT, simulated_ack("MT5")),
+            ("both", MT5_ALERT.replace(b'"volume":1', b'"volume":2'), mt5_ack()),
+            ("legacy", SOLANA_ALERT, quote_ack()),
+        ]
+        manifest = [{"name": name, "alert": f"{name}.alert.json",
+                     "ack": f"{name}.ack.json"} for name, _, _ in entries]
+        for case, ids in zip(manifest, [
+                ("private:same", "private:same"),
+                ("private:original", "private:other"),
+                ("private:another", "private:wrong")]):
+            case["correlation"] = {"request_id": ids[0],
+                                   "acknowledgement_id": ids[1]}
+        code, output, error = self.run_batch(entries, manifest=manifest)
+        self.assertEqual((code, error), (2, ""))
+        report = json.loads(output)
+        self.assertEqual(report["counts"], {"matched": 2, "mismatched": 2, "invalid": 0})
+        self.assertEqual(report["cases"][1]["report"]["context_comparison"]["status"], "matched")
+        self.assertEqual(report["cases"][1]["report"]["correlation_comparison"]["status"], "mismatched")
+        self.assertNotIn("correlation_comparison", report["cases"][3]["report"])
+        self.assertEqual(report["review_queue"], [
+            {"name": "wrong", "reasons": ["correlation_mismatch"]},
+            {"name": "both", "reasons": ["mt5_reconciliation_required", "intent_mismatch",
+                                         "correlation_mismatch"]},
+        ])
+        for value in ("private:same", "private:original", "private:other",
+                      "private:another", "private:wrong"):
+            self.assertNotIn(value, output)
+        code, output, error = self.run_batch(
+            entries, manifest=manifest, options=("--review-summary", "--require-clear-review"))
+        self.assertEqual((code, error), (2, ""))
+        summary = json.loads(output)
+        self.assertEqual(summary["cases"][0]["correlation_status"], "matched")
+        self.assertEqual(summary["cases"][1]["correlation_status"], "mismatched")
+        self.assertEqual(summary["cases"][1]["mismatched_fields"], [])
+        self.assertNotIn("correlation_status", summary["cases"][3])
+        self.assertEqual(summary["review_queue"][0],
+                         {"index": 2, "reasons": ["correlation_mismatch"]})
+        self.assertNotIn("private:", output)
+
+    def test_archive_correlation_rejects_malformed_metadata_without_echo(self):
+        entries = [("one", MT5_ALERT, simulated_ack("MT5"))]
+        base = {"name": "one", "alert": "one.alert.json", "ack": "one.ack.json"}
+        for correlation in (
+            None, {}, {"request_id": "private"},
+            {"request_id": "private", "acknowledgement_id": True},
+            {"request_id": "private", "acknowledgement_id": ""},
+            {"request_id": "private", "acknowledgement_id": "bad id"},
+            {"request_id": "private", "acknowledgement_id": "a" * 129},
+            {"request_id": "private", "acknowledgement_id": "valid", "extra": 1},
+        ):
+            with self.subTest(correlation=correlation):
+                code, output, error = self.run_batch(
+                    entries, manifest=[{**base, "correlation": correlation}])
+                self.assertEqual((code, output), (1, ""))
+                self.assertIn("Manifest case 1", error)
+                self.assertNotIn("private", error)
+
     def test_batch_continues_after_mismatch_and_invalid_record(self):
         code, output, error = self.run_batch([
             ("match", MT5_ALERT, mt5_ack()),
