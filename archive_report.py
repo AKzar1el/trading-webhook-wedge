@@ -87,7 +87,49 @@ def _compare_rejection(alert, saved_issues):
     }
 
 
-def report_from_alert(ack_file, alert_file):
+def _saved_acceptance_metadata(raw):
+    """Validate the entire saved body before exposing only its outcome metadata."""
+    for platform, validator, error in (
+        ("MT5", reconciliation_report._simulation_context, reconciliation_report.ReportError),
+        ("Solana", quote_report._simulation_context, quote_report.QuoteReportError),
+    ):
+        try:
+            validator(raw)
+        except error:
+            continue
+        return {"platform": platform, "status": "simulated"}
+    try:
+        report = reconciliation_report.report_from_bytes(raw)
+    except reconciliation_report.ReportError:
+        # The remaining supported shape is an independently validated saved quote.
+        quote_report._quote_context(raw)
+        return {"platform": "Solana", "status": "quote_only"}
+    return {"platform": "MT5", "status": report["status"],
+            "reconciliation_required": True}
+
+
+def _compare_accepted_to_rejected(raw, current):
+    status = current["http_status"]
+    reason = _body_error_reason(current["error"]) if status == 400 else None
+    if status == 400 and reason is None:
+        raise RehearsalError("Archive: unexpected current body-guard response.")
+    report = {
+        "source": "saved_acknowledgement_unverified",
+        **_saved_acceptance_metadata(raw),
+        "current_http_status": status,
+        "context_comparison": {"status": "mismatched",
+                               "mismatched_fields": ["validation_outcome"]},
+        "comparison_source": "archived_alert_current_simulation",
+        "comparison_note": ("A supported saved acknowledgement differs from current "
+                            "offline ingress. This does not establish historical HTTP "
+                            "status, authenticity, execution, or permission to retry."),
+    }
+    if status == 400:
+        report["current_body_error"] = reason
+    return report
+
+
+def report_from_alert(ack_file, alert_file, *, detect_validation_drift=False):
     """Use current ingress semantics, not an alleged historical simulation."""
     alert = _read_fixture(alert_file, "Alert")
     with Path(ack_file).open("rb") as file:
@@ -99,7 +141,17 @@ def report_from_alert(ack_file, alert_file):
                 return _compare_body_rejection(alert, saved_value)
             return _compare_rejection(alert, saved_value)
         with _in_process_client() as (client, key):
-            simulation = capture_simulation(client, key, alert)
+            try:
+                simulation = capture_simulation(client, key, alert)
+            except RehearsalError:
+                if not detect_validation_drift:
+                    raise
+                current = inspect_alert(client, key, alert)
+                if current["status"] != "rejected":
+                    raise
+                if len(ack) > reconciliation_report.MAX_BYTES:
+                    ack += file.read(quote_report.MAX_QUOTE_ACK_BYTES + 1 - len(ack))
+                return _compare_accepted_to_rejected(ack, current)
         platform = simulation["platform"]
         if platform == "Solana" and len(ack) > reconciliation_report.MAX_BYTES:
             ack += file.read(quote_report.MAX_QUOTE_ACK_BYTES + 1 - len(ack))
@@ -178,8 +230,9 @@ def _review_reasons(report, status):
     if report.get("reconciliation_required") is True:
         reasons.append("mt5_reconciliation_required")
     if report["context_comparison"]["status"] == "mismatched":
-        reasons.append("validation_mismatch" if report.get("status") == "rejected"
-                       else "intent_mismatch")
+        validation_mismatch = (report.get("status") == "rejected" or
+                               "validation_outcome" in report["context_comparison"]["mismatched_fields"])
+        reasons.append("validation_mismatch" if validation_mismatch else "intent_mismatch")
     if report.get("correlation_comparison", {}).get("status") == "mismatched":
         reasons.append("correlation_mismatch")
     return reasons
@@ -235,11 +288,11 @@ def _review_summary(report, manifest):
             summary.update(platform=detail["platform"],
                            acknowledgement_status=detail["status"],
                            mismatched_fields=detail["context_comparison"]["mismatched_fields"])
-            if detail["status"] == "rejected":
+            if "current_http_status" in detail:
                 summary["current_http_status"] = detail["current_http_status"]
-                if "saved_body_error" in detail:
-                    summary["saved_body_error"] = detail["saved_body_error"]
-                    summary["current_body_error"] = detail["current_body_error"]
+            for field in ("saved_body_error", "current_body_error"):
+                if field in detail:
+                    summary[field] = detail[field]
         if "correlation_comparison" in detail:
             summary["correlation_status"] = detail["correlation_comparison"]["status"]
         elif case.get("correlation_status") == "not_recorded":
@@ -273,7 +326,7 @@ def _write_review_csv(report, stream):
         writer.writerow(row)
 
 
-def report_from_manifest(manifest_file, *, require_correlation=False):
+def report_from_manifest(manifest_file, *, require_correlation=False, detect_validation_drift=False):
     """Reconcile a bounded set of archived records without losing later outcomes."""
     try:
         path = Path(manifest_file).resolve(strict=True)
@@ -326,7 +379,7 @@ def report_from_manifest(manifest_file, *, require_correlation=False):
                 status = "missing_acknowledgement"
             else:
                 ack = _suite_fixture(path.parent, entry["ack"])
-                report = report_from_alert(ack, alert)
+                report = report_from_alert(ack, alert, detect_validation_drift=detect_validation_drift)
                 status = report["context_comparison"]["status"]
             if "correlation" in entry:
                 correlation = entry["correlation"]
@@ -365,6 +418,8 @@ def main(argv=None):
                         help="Exit 3 for matched intent with outstanding review; preserve exits 1 and 2.")
     parser.add_argument("--require-correlation", action="store_true",
                         help="Require recorded manifest correlation metadata and a clear review queue.")
+    parser.add_argument("--detect-validation-drift", action="store_true",
+                        help="Compare valid saved acknowledgements with currently rejected alerts.")
     formats = parser.add_mutually_exclusive_group()
     formats.add_argument("--review-summary", action="store_true",
                          help="Emit outcome metadata without case names or sensitive intent values.")
@@ -376,6 +431,8 @@ def main(argv=None):
     if args.review_csv and args.manifest is None:
         parser.error("--review-csv requires --manifest")
     if args.missing_ack_alert is not None:
+        if args.detect_validation_drift:
+            parser.error("--detect-validation-drift requires saved acknowledgement evidence")
         if args.manifest is not None or args.ack_file is not None or args.alert_file is not None:
             parser.error("--missing-ack-alert cannot be combined with a manifest or individual pair")
         try:
@@ -392,11 +449,13 @@ def main(argv=None):
         parser.error("provide both ack_file and alert_file, --manifest, or --missing-ack-alert")
     try:
         if args.manifest is not None:
-            report = report_from_manifest(args.manifest, require_correlation=args.require_correlation)
+            report = report_from_manifest(args.manifest, require_correlation=args.require_correlation,
+                                          detect_validation_drift=args.detect_validation_drift)
             status = report["status"]
             needs_review = bool(report["review_queue"])
         else:
-            report = report_from_alert(args.ack_file, args.alert_file)
+            report = report_from_alert(args.ack_file, args.alert_file,
+                                       detect_validation_drift=args.detect_validation_drift)
             status = report["context_comparison"]["status"]
             needs_review = report.get("reconciliation_required") is True
     except (OSError, ValueError, RehearsalError) as exc:

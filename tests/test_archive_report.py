@@ -197,6 +197,64 @@ class ArchiveReportTests(unittest.TestCase):
         self.assertNotIn("private", output)
         self.assertNotIn(TOKEN, output)
 
+    def test_opt_in_detects_saved_acceptance_now_rejected(self):
+        saved_quote = quote_ack()
+        saved_quote["details"]["quote"]["provider_metadata"] = "private" * 10000
+        for saved in (simulated_ack("MT5"), simulated_ack("Solana"), mt5_ack(),
+                      mt5_ack("partially_executed"), saved_quote):
+            for alert, status in ((b'\xff', 400), (b'{"engine":', 422)):
+                with self.subTest(platform=saved["platform"], outcome=saved["status"], status=status):
+                    code, output, error = self.run_report(alert, saved, "--detect-validation-drift")
+                    self.assertEqual((code, error), (2, ""))
+                    report = json.loads(output)
+                    self.assertEqual(report["source"], "saved_acknowledgement_unverified")
+                    self.assertEqual(report["status"], saved["status"])
+                    self.assertEqual(report["platform"], saved["platform"])
+                    self.assertEqual(report["current_http_status"], status)
+                    self.assertEqual(report["context_comparison"], {
+                        "status": "mismatched", "mismatched_fields": ["validation_outcome"]})
+                    self.assertEqual(report.get("reconciliation_required", False),
+                                     saved["status"] in ("execution_unknown", "partially_executed"))
+                    self.assertNotIn("private", output)
+                    self.assertNotIn(TOKEN, output)
+
+    def test_validation_drift_keeps_invalid_evidence_and_existing_matches_distinct(self):
+        invalid = quote_ack()
+        invalid["details"]["quote"]["otherAmountThreshold"] = "1"
+        for saved in (invalid, b'{"status":"simulated","status":"simulated"}',
+                      b" " * (2 * 1024 * 1024 + 1)):
+            with self.subTest(kind=type(saved)):
+                code, output, error = self.run_report(b'\xff', saved, "--detect-validation-drift")
+                self.assertEqual((code, output), (1, ""))
+                self.assertIn("Archive report failed:", error)
+        code, output, error = self.run_report(MT5_ALERT, simulated_ack("MT5"),
+                                               "--detect-validation-drift")
+        self.assertEqual((code, error), (0, ""))
+        self.assertEqual(json.loads(output)["context_comparison"]["status"], "matched")
+
+    def test_validation_drift_batch_review_and_csv(self):
+        cases = [("private-drift", b'\xff', mt5_ack()),
+                 ("private-valid", SOLANA_ALERT, simulated_ack("Solana")),
+                 ("private-invalid", b'{"engine":', b"invalid evidence")]
+        code, output, error = self.run_batch(
+            cases, options=("--detect-validation-drift", "--review-summary"))
+        self.assertEqual((code, error), (1, ""))
+        report = json.loads(output)
+        self.assertEqual(report["counts"], {"matched": 1, "mismatched": 1, "invalid": 1})
+        self.assertEqual(report["review_queue"], [
+            {"index": 1, "reasons": ["mt5_reconciliation_required", "validation_mismatch"]},
+            {"index": 3, "reasons": ["invalid_pair"]}])
+        self.assertEqual(report["cases"][0]["current_http_status"], 400)
+        self.assertEqual(report["cases"][0]["current_body_error"], "invalid_utf8")
+        self.assertNotIn("private", output)
+        code, output, error = self.run_batch(
+            cases[:2], options=("--detect-validation-drift", "--review-csv"))
+        self.assertEqual((code, error), (2, ""))
+        row = list(csv.DictReader(io.StringIO(output)))[0]
+        self.assertEqual(row["current_http_status"], "400")
+        self.assertEqual(row["review_reasons"], "mt5_reconciliation_required;validation_mismatch")
+        self.assertNotIn("private", output)
+
     def test_large_quote_body_still_supported(self):
         saved = quote_ack()
         saved["details"]["quote"]["provider_metadata"] = "x" * 70000
