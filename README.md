@@ -125,6 +125,14 @@ python local_relay_smoke.py
 
 This starts a disposable Uvicorn server on an OS-assigned loopback port, runs the actual rehearsal CLI preflight and all six checked-in example cases over HTTP, and shuts the server down. It uses a fresh temporary key and disables live execution, quotes, notifications and outbound HTTP from the server. No existing server or configured key is required. Exit 0 confirms the preflight and all six cases passed; exit 1 indicates a failed smoke check. CI runs this separately from the mocked/ASGI unit tests on Linux and Windows. It verifies the local HTTP path, not production relay routing or broker connectivity.
 
+To rehearse your own [relay regression suite](#run-a-reusable-relay-regression-suite) over the same disposable HTTP transport, without starting a server or configuring a key:
+
+```bash
+python local_relay_smoke.py --suite-file fixtures/suite.json
+```
+
+The manifest and its relative fixtures follow the same rules as `relay_rehearsal.py --suite-file`. All cases are checked through the actual local HTTP client. The JSON summary reports `suite_passed`, `suite_failed` and one-based `failed_cases` positions in manifest order, without fixture names, alert values, correlation IDs or keys. Exit 0 means every case passed; exit 1 means a mismatch or setup failure. For private fixture diagnostics, use `relay_rehearsal.py --in-process --suite-file fixtures/suite.json`. Neither workflow submits a trade or contacts a quote provider.
+
 With the server running on `127.0.0.1` and the same `WEDGE_API_KEY` set in a second shell, run:
 
 ```bash

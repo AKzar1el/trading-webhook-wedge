@@ -1,5 +1,6 @@
 """Run the documented relay workflow against a disposable loopback HTTP server."""
 
+import argparse
 import json
 import os
 import socket
@@ -18,18 +19,43 @@ import uvicorn
 ROOT = Path(__file__).resolve().parent
 
 
-def run_rehearsal(port, *args):
+def run_rehearsal(port, *args, allow_suite_failure=False):
     result = subprocess.run(
         [sys.executable, "-B", str(ROOT / "relay_rehearsal.py"),
          "--port", str(port), *args],
         cwd=ROOT, capture_output=True, text=True, timeout=30, check=False,
     )
+    if allow_suite_failure:
+        if result.returncode not in (0, 1) or not result.stdout.strip():
+            raise RuntimeError("Local relay suite could not run; check the manifest and fixtures.")
+        report = json.loads(result.stdout)
+        if (not isinstance(report, dict) or
+                report.get("status") != ("failed" if result.returncode else "passed")):
+            raise RuntimeError("Unexpected local relay suite result.")
+        return report
     if result.returncode:
         raise RuntimeError("Local relay CLI failed.")
     return json.loads(result.stdout)
 
 
-def smoke():
+def summarize_suite(suite):
+    """Keep case positions, not operator-supplied names, intent or diagnostics."""
+    alerts = suite.get("alerts")
+    if not isinstance(alerts, list) or not alerts:
+        raise RuntimeError("Unexpected local relay suite result.")
+    if any(not isinstance(case, dict) or case.get("status") not in
+           ("simulated", "rejected", "failed") for case in alerts):
+        raise RuntimeError("Unexpected local relay suite outcomes.")
+    failed = [index for index, case in enumerate(alerts, 1) if case["status"] == "failed"]
+    passed = len(alerts) - len(failed)
+    status = "failed" if failed else "passed"
+    if (suite.get("status"), suite.get("passed"), suite.get("failed")) != (status, passed, len(failed)):
+        raise RuntimeError("Inconsistent local relay suite counts.")
+    return {"status": status, "transport": "local_http", "preflight": "passed",
+            "suite_passed": passed, "suite_failed": len(failed), "failed_cases": failed}
+
+
+def smoke(suite_file=None):
     # A standalone process: never inherit the operator's key or execution settings.
     with patch.dict(os.environ, {
         "WEDGE_API_KEY": token_urlsafe(32),
@@ -80,14 +106,20 @@ def smoke():
                     raise RuntimeError("Local simulation preflight did not pass.")
 
                 suite = run_rehearsal(
-                    port, "--suite-file", str(ROOT / "examples/relay/suite.json"),
+                    port, "--suite-file", str(Path(suite_file).absolute() if suite_file is not None
+                                              else ROOT / "examples/relay/suite.json"),
+                    allow_suite_failure=suite_file is not None,
                 )
-                if (suite.get("status"), suite.get("passed"), suite.get("failed")) != ("passed", 6, 0):
-                    raise RuntimeError("Local example suite did not pass all six cases.")
-                if sorted(case.get("status") for case in suite["alerts"]) != (
-                    ["rejected"] * 3 + ["simulated"] * 3
-                ):
-                    raise RuntimeError("Unexpected local example suite outcomes.")
+                summary = summarize_suite(suite)
+                if suite_file is None:
+                    if (summary["suite_passed"], summary["suite_failed"]) != (6, 0):
+                        raise RuntimeError("Local example suite did not pass all six cases.")
+                    if sorted(case["status"] for case in suite["alerts"]) != (
+                        ["rejected"] * 3 + ["simulated"] * 3
+                    ):
+                        raise RuntimeError("Unexpected local example suite outcomes.")
+                    # Preserve the built-in CI smoke report contract.
+                    del summary["failed_cases"]
             finally:
                 server.should_exit = True
                 thread.join(timeout=10)
@@ -97,15 +129,23 @@ def smoke():
             for guard in (mt5, solana, notify, sync_http, async_http):
                 guard.assert_not_called()
 
-    return {"status": "passed", "transport": "local_http", "preflight": "passed",
-            "suite_passed": 6, "suite_failed": 0}
+    return summary
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--suite-file", help="Custom relay suite manifest (default: built-in examples).")
+    args = parser.parse_args(argv)
     try:
-        print(json.dumps(smoke(), indent=2))
+        report = smoke(args.suite_file)
+        print(json.dumps(report, indent=2))
+        return 0 if report["status"] == "passed" else 1
     except (RuntimeError, AssertionError, OSError, ValueError, subprocess.SubprocessError) as exc:
         # Diagnostics contain no alert contents or configured credentials.
         diagnostic = str(exc) if type(exc) is RuntimeError else type(exc).__name__
         print(f"Local relay smoke failed: {diagnostic}", file=sys.stderr)
-        raise SystemExit(1)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

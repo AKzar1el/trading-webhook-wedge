@@ -1,0 +1,68 @@
+"""Exercise custom regression suites through the disposable real HTTP server."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class LocalRelaySmokeTests(unittest.TestCase):
+    def run_suite(self, directory, entries):
+        root = Path(directory)
+        (root / "suite.json").write_text(json.dumps(entries), encoding="utf-8")
+        return subprocess.run(
+            [sys.executable, "-B", str(ROOT / "local_relay_smoke.py"),
+             "--suite-file", "suite.json"], cwd=root,
+            capture_output=True, text=True, timeout=60, check=False,
+            env={**os.environ, "WEDGE_API_KEY": "private-test-key",
+                 "WEDGE_ENABLE_LIVE_MT5": "1", "WEDGE_ENABLE_SOLANA_QUOTES": "1"},
+        )
+
+    def test_custom_suite_reports_pass_and_mismatch_without_fixture_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "alert.json").write_text(json.dumps({
+                "engine": "mt5", "symbol": "EURUSD", "action": "buy", "volume": 0.1,
+                "magic_number": 123,
+            }), encoding="utf-8")
+            expected = {"platform": "MT5", "details": {
+                "mock": True, "symbol": "EURUSD", "action": "buy", "volume": 0.1,
+                "magic_number": "123",
+            }}
+            (root / "pass.json").write_text(json.dumps(expected), encoding="utf-8")
+            expected["details"]["symbol"] = "PRIVATE_SYMBOL"
+            (root / "fail.json").write_text(json.dumps(expected), encoding="utf-8")
+            passing = {"name": "private-case-name", "alert": "alert.json", "expect": "pass.json"}
+            failing = {"name": "mismatch", "alert": "alert.json", "expect": "fail.json"}
+
+            result = self.run_suite(directory, [passing])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {
+                "status": "passed", "transport": "local_http", "preflight": "passed",
+                "suite_passed": 1, "suite_failed": 0, "failed_cases": [],
+            })
+            result = self.run_suite(directory, [passing, failing])
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {
+                "status": "failed", "transport": "local_http", "preflight": "passed",
+                "suite_passed": 1, "suite_failed": 1, "failed_cases": [2],
+            })
+            for private in ("private-case-name", "PRIVATE_SYMBOL", "EURUSD", "private-test-key"):
+                self.assertNotIn(private, result.stdout + result.stderr)
+
+    def test_invalid_suite_exits_nonzero_without_leaking_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_suite(directory, [{"name": "private-case-name"}])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("suite", result.stderr.lower())
+        self.assertNotIn("private-case-name", result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
