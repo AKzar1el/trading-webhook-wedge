@@ -11,7 +11,7 @@ from relay_rehearsal import RehearsalError, _CASES, capture_simulation, inspect_
 VALIDATION = b'{"status":"valid","engine":"mt5"}'
 SIMULATION = (b'{"status":"simulated","platform":"MT5","details":{"mock":true,'
               b'"symbol":"EURUSD","action":"buy","volume":0.1,'
-              b'"magic_number":"9223372036854775807"}}')
+              b'"magic_number":"9223372036854775807","comment":"Simulation only."}}')
 
 
 class RelayResponseContractTests(unittest.TestCase):
@@ -52,6 +52,34 @@ class RelayResponseContractTests(unittest.TestCase):
                                 with self.assertRaisesRegex(RehearsalError, "unexpected simulation acknowledgement") as error:
                                     workflow(client, "test-key", json.dumps(payload).encode())
                                 self.assertNotIn("private-value", str(error.exception))
+
+    def test_expected_intent_does_not_mask_malformed_acknowledgement(self):
+        for payload, platform, intent in _CASES:
+            valid = {"status": "simulated", "platform": platform,
+                     "details": {**intent, "comment": "Simulation only."}}
+            malformed = [
+                {**valid, "private-extra": "private-value"},
+                {**valid, "details": dict(intent)},
+                {**valid, "details": {**intent, "comment": ["private-value"]}},
+                {**valid, "details": {**valid["details"], "private-extra": "private-value"}},
+            ]
+            for ack in [valid, *malformed]:
+                with self.subTest(platform=platform, valid=ack is valid):
+                    def handler(request):
+                        body = ({"status": "valid", "engine": platform.lower()}
+                                if request.url.path.endswith("/validate") else ack)
+                        return httpx.Response(200, json=body, headers={
+                            "X-Wedge-Request-ID": request.headers["X-Wedge-Request-ID"]})
+
+                    with httpx.Client(base_url="http://127.0.0.1:8000",
+                                      transport=httpx.MockTransport(handler)) as client:
+                        if ack is valid:
+                            result, = rehearse(client, "test-key", [(payload, platform, intent)])
+                            self.assertEqual(result["details"], intent)
+                        else:
+                            with self.assertRaisesRegex(RehearsalError, "unexpected simulation acknowledgement") as error:
+                                rehearse(client, "test-key", [(payload, platform, intent)])
+                            self.assertNotIn("private-value", str(error.exception))
 
     def test_capture_rejects_non_string_validation_engine(self):
         def handler(request):
@@ -95,9 +123,9 @@ class RelayResponseContractTests(unittest.TestCase):
     def test_nested_ambiguity_and_nonfinite_values_cannot_pass_simulation(self):
         malformed = (
             SIMULATION.replace(b'"symbol":"EURUSD"', b'"symbol":"private-value","symbol":"EURUSD"'),
-            SIMULATION.replace(b'"volume":0.1', b'"volume":0.1,"comment":NaN'),
-            SIMULATION.replace(b'"volume":0.1', b'"volume":0.1,"comment":Infinity'),
-            SIMULATION.replace(b'"volume":0.1', b'"volume":0.1,"comment":1e9999'),
+            SIMULATION.replace(b'"comment":"Simulation only."', b'"comment":NaN'),
+            SIMULATION.replace(b'"comment":"Simulation only."', b'"comment":Infinity'),
+            SIMULATION.replace(b'"comment":"Simulation only."', b'"comment":1e9999'),
         )
         for body in malformed:
             with self.subTest(body=body):
