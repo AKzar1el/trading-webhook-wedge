@@ -648,7 +648,7 @@ def main(argv=None):
     parser.add_argument("--junit", action="store_true",
                         help="Emit a redacted JUnit XML report (suite or comparison manifest).")
     parser.add_argument("--inspect-alert-file", action="append",
-                        help="Preview raw alert intent or rejection (in-process only; repeat for a batch).")
+                        help="Preview raw alerts (in-process, or explicit loopback port with --inspect-summary).")
     parser.add_argument("--inspect-summary", action="store_true",
                         help="Emit redacted inspection triage metadata without alert values.")
     parser.add_argument("--compare-alert-files", nargs=2, metavar=("BEFORE", "AFTER"),
@@ -685,8 +685,8 @@ def main(argv=None):
     if args.inspect_alert_file is not None:
         if len(args.inspect_alert_file) > _MAX_SUITE_CASES:
             parser.error(f"--inspect-alert-file accepts at most {_MAX_SUITE_CASES} files")
-        if not args.in_process:
-            parser.error("--inspect-alert-file requires --in-process")
+        if not args.in_process and not (args.inspect_summary and args.port is not None):
+            parser.error("--inspect-alert-file requires --in-process or --inspect-summary with an explicit loopback --port")
         if any(value is not None for value in (args.alert_file, args.expect_file,
                 args.suite_file, args.capture_alert_file, args.output_file)):
             parser.error("--inspect-alert-file cannot be combined with rehearsal or capture fixtures")
@@ -743,7 +743,15 @@ def main(argv=None):
             print(json.dumps(report, indent=2, allow_nan=False))
             return {"matched": 0, "mismatched": 2, "needs_review": 1}[report["status"]]
         if args.inspect_alert_file is not None:
-            if args.inspect_summary:
+            if not args.in_process:
+                key = os.getenv("WEDGE_API_KEY", "")
+                with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=5.0,
+                                  follow_redirects=False, trust_env=False) as client:
+                    if preflight(client, key)["status"] != "passed":
+                        raise RehearsalError("Inspection requires both adapters in simulation mode.")
+                    report = inspection_summary(inspect_batch(client, key, args.inspect_alert_file))
+                report["transport"] = "local_http"
+            elif args.inspect_summary:
                 with _in_process_client() as (client, key):
                     report = inspection_summary(inspect_batch(client, key, args.inspect_alert_file))
             elif len(args.inspect_alert_file) == 1:
@@ -753,7 +761,8 @@ def main(argv=None):
             else:
                 with _in_process_client() as (client, key):
                     report = inspect_batch(client, key, args.inspect_alert_file)
-            report["transport"] = "in_process"
+            if args.in_process:
+                report["transport"] = "in_process"
             print(json.dumps(report, indent=2, allow_nan=False))
             return 0 if report["status"] in ("simulated", "passed") else 1
         if args.capture_alert_file:

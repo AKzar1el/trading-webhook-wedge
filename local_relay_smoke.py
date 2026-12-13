@@ -15,18 +15,28 @@ from unittest.mock import patch
 import httpx
 import uvicorn
 
-from relay_rehearsal import comparison_junit_report, junit_report
+from relay_rehearsal import _MAX_SUITE_CASES, comparison_junit_report, junit_report
 
 
 ROOT = Path(__file__).resolve().parent
 
 
-def run_rehearsal(port, *args, allow_suite_failure=False, comparison=False):
+def run_rehearsal(port, *args, allow_suite_failure=False, comparison=False, inspection=False):
     result = subprocess.run(
         [sys.executable, "-B", str(ROOT / "relay_rehearsal.py"),
          "--port", str(port), *args],
         cwd=ROOT, capture_output=True, text=True, timeout=30, check=False,
     )
+    if inspection:
+        if result.returncode not in (0, 1) or not result.stdout.strip():
+            raise RuntimeError("Local alert inspection could not run.")
+        report = json.loads(result.stdout)
+        expected = "needs_review" if result.returncode else "passed"
+        if (not isinstance(report, dict) or report.get("status") != expected
+                or report.get("transport") != "local_http"
+                or report.get("report_format") != "redacted_inspection_summary"):
+            raise RuntimeError("Unexpected local alert inspection result.")
+        return report
     if comparison:
         if result.returncode not in (0, 1, 2) or not result.stdout.strip():
             raise RuntimeError("Local migration comparison could not run; check the manifest and fixtures.")
@@ -77,7 +87,7 @@ def smoke_junit(summary):
     })
 
 
-def smoke(suite_file=None, *, comparison_file=None):
+def smoke(suite_file=None, *, comparison_file=None, inspection_files=None):
     # A standalone process: never inherit the operator's key or execution settings.
     with patch.dict(os.environ, {
         "WEDGE_API_KEY": token_urlsafe(32),
@@ -129,7 +139,13 @@ def smoke(suite_file=None, *, comparison_file=None):
                 }:
                     raise RuntimeError("Local simulation preflight did not pass.")
 
-                if comparison_file is not None:
+                if inspection_files is not None:
+                    args = ["--inspect-summary"]
+                    for path in inspection_files:
+                        args.extend(("--inspect-alert-file", str(Path(path).absolute())))
+                    summary = run_rehearsal(port, *args, inspection=True)
+                    summary["preflight"] = "passed"
+                elif comparison_file is not None:
                     summary = run_rehearsal(
                         port, "--compare-manifest", str(Path(comparison_file).absolute()),
                         comparison=True,
@@ -168,11 +184,22 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--suite-file", help="Custom relay suite manifest (default: built-in examples).")
     mode.add_argument("--compare-manifest", help="Compare before/after alerts over disposable HTTP.")
+    mode.add_argument("--inspect-alert-file", action="append",
+                      help="Inspect raw alerts over disposable HTTP (redacted JSON; repeat for a batch).")
     parser.add_argument("--junit", action="store_true",
                         help="Emit a redacted JUnit XML report instead of JSON.")
     args = parser.parse_args(argv)
+    if args.inspect_alert_file is not None:
+        if len(args.inspect_alert_file) > _MAX_SUITE_CASES:
+            parser.error(f"--inspect-alert-file accepts at most {_MAX_SUITE_CASES} files")
+        if args.junit:
+            parser.error("--inspect-alert-file does not support --junit; inspection has no independent expectations")
     try:
-        report = smoke(args.suite_file, comparison_file=args.compare_manifest)
+        report = smoke(args.suite_file, comparison_file=args.compare_manifest,
+                       inspection_files=args.inspect_alert_file)
+        if args.inspect_alert_file is not None:
+            print(json.dumps(report, indent=2))
+            return 0 if report["status"] == "passed" else 1
         if args.compare_manifest is not None:
             print(comparison_junit_report(report) if args.junit else json.dumps(report, indent=2))
             return {"matched": 0, "mismatched": 2, "needs_review": 1}[report["status"]]

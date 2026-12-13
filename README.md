@@ -218,6 +218,26 @@ python relay_rehearsal.py --in-process --inspect-alert-file alert-a.json --inspe
 
 The redacted JSON uses the same indexed batch format even for one alert. It reports counts and per-alert status, HTTP status when available, platform for simulations, and stable rejection categories. HTTP 422 includes the issue count and recognized affected schema fields only; body-level issues may have an empty field list. Known HTTP 400 body errors have stable reason codes. Unreadable or otherwise failed inspections report `inspection_failed` without private diagnostics. No paths, correlation IDs, intent values or raw error messages are included. Exit 0 means every alert simulated; exit 1 means at least one requires review. Use the original private inspector for details. This is not an independent expectation, historical acknowledgement, quote or execution check.
 
+To inspect raw alerts through the actual HTTP transport without starting or configuring
+a server, run:
+
+```bash
+python local_relay_smoke.py --inspect-alert-file examples/relay/mt5-normalized.json --inspect-alert-file examples/relay/duplicate-member.json
+```
+
+The disposable loopback runner disables execution, quotes, notifications and
+outbound server HTTP, verifies simulation readiness plus all authentication and
+framing rejection checks, then inspects up to 32 files using the same redacted
+summary above. The example intentionally exits 1 with one simulated and one
+rejected alert. A successful batch exits 0; unreadable or rejected alerts are
+retained by index and exit 1. The report adds `transport: local_http` and
+`preflight: passed`, never includes raw intent or file paths, and does not
+modify input files. For an existing trusted loopback server, use
+`python relay_rehearsal.py --port 8000 --inspect-summary --inspect-alert-file alert.json`
+with its configured key; inspection is refused unless simulation preflight passes.
+Unredacted inspection remains in-process only. Inspection has no independent
+expectations and does not support JUnit; use a regression suite for that purpose.
+
 To compare an old and revised relay template without creating expectation or acknowledgement files, run:
 
 ```bash
