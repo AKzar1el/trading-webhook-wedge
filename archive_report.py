@@ -5,6 +5,7 @@ import csv
 import json
 import re
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import quote_report
@@ -326,6 +327,33 @@ def _write_review_csv(report, stream):
         writer.writerow(row)
 
 
+def _review_junit(report=None):
+    """Publish strict review outcomes using only redacted positions and reason codes."""
+    name = "archive-review"
+    if report is None:
+        root = ET.Element("testsuite", name=name, tests="1", failures="0", errors="1")
+        case = ET.SubElement(root, "testcase", classname=name, name="archive-setup")
+        ET.SubElement(case, "error", message="Archive manifest could not run.")
+    else:
+        summary = _review_summary(report, manifest=True)
+        reasons = {item["index"]: item["reasons"] for item in summary["review_queue"]}
+        root = ET.Element("testsuite", name=name, tests=str(len(summary["cases"])))
+        failures = errors = 0
+        for item in summary["cases"]:
+            index = item["index"]
+            case = ET.SubElement(root, "testcase", classname=name, name=f"case-{index:02d}")
+            review_reasons = reasons.get(index, [])
+            if item["status"] == "invalid":
+                errors += 1
+                ET.SubElement(case, "error", message="; ".join(review_reasons))
+            elif review_reasons:
+                failures += 1
+                ET.SubElement(case, "failure", message="; ".join(review_reasons))
+        root.set("failures", str(failures))
+        root.set("errors", str(errors))
+    return ET.tostring(root, encoding="unicode")
+
+
 def report_from_manifest(manifest_file, *, require_correlation=False, detect_validation_drift=False):
     """Reconcile a bounded set of archived records without losing later outcomes."""
     try:
@@ -425,11 +453,15 @@ def main(argv=None):
                          help="Emit outcome metadata without case names or sensitive intent values.")
     formats.add_argument("--review-csv", action="store_true",
                          help="Export redacted manifest cases as spreadsheet-ready CSV.")
+    formats.add_argument("--review-junit", action="store_true",
+                         help="Export strict, redacted manifest review as JUnit XML.")
     args = parser.parse_args(argv)
     if args.require_correlation and args.manifest is None:
         parser.error("--require-correlation requires --manifest")
     if args.review_csv and args.manifest is None:
         parser.error("--review-csv requires --manifest")
+    if args.review_junit and args.manifest is None:
+        parser.error("--review-junit requires --manifest")
     if args.missing_ack_alert is not None:
         if args.detect_validation_drift:
             parser.error("--detect-validation-drift requires saved acknowledgement evidence")
@@ -460,14 +492,18 @@ def main(argv=None):
             needs_review = report.get("reconciliation_required") is True
     except (OSError, ValueError, RehearsalError) as exc:
         print(f"Archive report failed: {_error_message(exc)}", file=sys.stderr)
+        if args.review_junit:
+            print(_review_junit())
         return 1
     if args.review_csv:
         _write_review_csv(report, sys.stdout)
+    elif args.review_junit:
+        print(_review_junit(report))
     else:
         if args.review_summary:
             report = _review_summary(report, args.manifest is not None)
         print(json.dumps(report, indent=2, allow_nan=False))
-    if (args.require_clear_review or args.require_correlation) and status == "matched" and needs_review:
+    if (args.require_clear_review or args.require_correlation or args.review_junit) and status == "matched" and needs_review:
         return 3
     return {"matched": 0, "mismatched": 2, "invalid": 1, "needs_review": 3}[status]
 
