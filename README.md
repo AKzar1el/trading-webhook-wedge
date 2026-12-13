@@ -475,6 +475,14 @@ python archive_report.py --manifest examples/archive/missing.json --review-csv -
 
 This produces one row per case in manifest order, with a one-based index, comparison and acknowledgement status, current inspection status when available, correlation status and peer indices, mismatched fields, and review reasons. Multi-value cells use semicolons; an empty cell means no value was reported. Filter by nonempty `review_reasons` to find items requiring investigation. The export excludes case names, correlation IDs, raw alert values, prices, tickets, file paths and provider details. It is mutually exclusive with `--review-summary` and requires `--manifest`. The same exit codes and `--require-clear-review` behavior apply; keep the CSV even on exits 1, 2 or 3 if a valid manifest produced a report. A missing acknowledgement or a match does not establish historical execution, authenticity, or permission to retry. Inspect the original private evidence when investigating any row.
 
+For automated incident-review gates, export redacted JUnit XML for a CI test-report collector:
+
+```bash
+python archive_report.py --manifest examples/archive/review.json --review-junit > archive-review.xml
+```
+
+This format requires `--manifest`, is mutually exclusive with the JSON summary and CSV formats, and implies `--require-clear-review`. Each manifest position becomes a numbered test case: clear comparisons pass, outstanding review reasons become failures, and invalid evidence becomes an error. An unreadable or invalid manifest produces one setup error. The XML contains only numbered cases and stable review reason codes, never fixture names, paths, request IDs, alert values or provider details. The example exits 3 with one failure for the synthetic unknown MT5 outcome; `clean.json` exits 0, `mismatch.json` exits 2, and `mixed.json` exits 1. Retain the report on nonzero exits. Add `--require-correlation` or `--detect-validation-drift` when those checks are relevant to the archive. A passing review does not authenticate evidence, establish execution or authorize retry; keep private source records for investigation.
+
 If the relay archived both original and echoed `X-Wedge-Request-ID` headers, add an optional `correlation` object to a manifest entry:
 
 ```json

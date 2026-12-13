@@ -4,6 +4,7 @@ import io
 import json
 import os
 import unittest
+import xml.etree.ElementTree as ET
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -14,6 +15,94 @@ from archive_report import main
 
 
 class ArchiveExamplesTests(unittest.TestCase):
+    def test_junit_archive_review_is_strict_and_redacted(self):
+        root = Path(__file__).resolve().parents[1] / "examples" / "archive"
+        before = {p.name: p.read_bytes() for p in root.iterdir()}
+        cases = (
+            ("clean", [], 0, 2, {}, {}),
+            ("review", [], 3, 3, {3: "mt5_reconciliation_required"}, {}),
+            ("mismatch", [], 2, 4,
+             {3: "mt5_reconciliation_required", 4: "intent_mismatch"}, {}),
+            ("mixed", [], 1, 5,
+             {3: "mt5_reconciliation_required", 4: "intent_mismatch"}, {5: "invalid_pair"}),
+            ("rejections", [], 2, 3, {2: "validation_mismatch"}, {}),
+            ("correlation", [], 2, 3, {2: "correlation_mismatch"}, {}),
+            ("correlation-reuse", [], 3, 3,
+             {1: "correlation_reuse", 2: "correlation_reuse"}, {}),
+            ("missing-correlation", [], 3, 2,
+             {1: "missing_acknowledgement; correlation_reuse", 2: "correlation_reuse"}, {}),
+            ("missing", [], 3, 3,
+             {1: "missing_acknowledgement", 3: "missing_acknowledgement"}, {}),
+            ("clean", ["--require-correlation"], 3, 2,
+             {1: "correlation_missing", 2: "correlation_missing"}, {}),
+        )
+        with patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana, \
+                patch.object(httpx.HTTPTransport, "handle_request",
+                             side_effect=AssertionError("network prohibited")) as sync_http, \
+                patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                             side_effect=AssertionError("network prohibited")) as async_http:
+            for name, options, code, count, failures, errors in cases:
+                with self.subTest(manifest=name, options=options):
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with redirect_stdout(stdout), redirect_stderr(stderr):
+                        actual = main(["--manifest", str(root / f"{name}.json"),
+                                       "--review-junit", *options])
+                    self.assertEqual((actual, stderr.getvalue()), (code, ""))
+                    xml = stdout.getvalue()
+                    suite = ET.fromstring(xml)
+                    self.assertEqual(suite.attrib, {
+                        "name": "archive-review", "tests": str(count),
+                        "failures": str(len(failures)), "errors": str(len(errors)),
+                    })
+                    for index, case in enumerate(suite.findall("testcase"), 1):
+                        self.assertEqual(case.attrib, {
+                            "classname": "archive-review", "name": f"case-{index:02d}",
+                        })
+                        for tag, expected in (("failure", failures), ("error", errors)):
+                            node = case.find(tag)
+                            if index in expected:
+                                self.assertEqual(node.attrib, {"message": expected[index]})
+                            else:
+                                self.assertIsNone(node)
+                    self.assertEqual(len(suite.findall("testcase")), count)
+                    for entry in json.loads(before[f"{name}.json"]):
+                        self.assertNotIn(entry["name"], xml)
+                        self.assertNotIn(entry["alert"], xml)
+                        if entry["ack"] is not None:
+                            self.assertNotIn(entry["ack"], xml)
+                        for value in entry.get("correlation", {}).values():
+                            self.assertNotIn(value, xml)
+            stdout, stderr = io.StringIO(), io.StringIO()
+            missing = root / "private-missing-manifest.json"
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                self.assertEqual(main(["--manifest", str(missing), "--review-junit"]), 1)
+            suite = ET.fromstring(stdout.getvalue())
+            self.assertEqual(suite.attrib, {"name": "archive-review", "tests": "1",
+                                           "failures": "0", "errors": "1"})
+            self.assertEqual(suite.find("testcase").get("name"), "archive-setup")
+            self.assertIsNotNone(suite.find("testcase/error"))
+            self.assertNotIn(str(missing), stdout.getvalue() + stderr.getvalue())
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            sync_http.assert_not_called()
+            async_http.assert_not_called()
+        self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
+
+    def test_junit_archive_review_requires_manifest_and_exclusive_format(self):
+        root = Path(__file__).resolve().parents[1] / "examples" / "archive"
+        for args in (
+            ["--review-junit"],
+            [str(root / "mt5-simulated.json"), str(root / "mt5-alert.json"), "--review-junit"],
+            ["--missing-ack-alert", str(root / "mt5-alert.json"), "--review-junit"],
+            ["--manifest", str(root / "clean.json"), "--review-junit", "--review-csv"],
+            ["--manifest", str(root / "clean.json"), "--review-junit", "--review-summary"],
+        ):
+            with self.subTest(args=args), redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as exc:
+                    main(args)
+                self.assertEqual(exc.exception.code, 2)
+
     def test_examples_cover_review_and_comparison_exit_codes(self):
         root = Path(__file__).resolve().parents[1] / "examples" / "archive"
         before = {p.name: p.read_bytes() for p in root.iterdir()}
