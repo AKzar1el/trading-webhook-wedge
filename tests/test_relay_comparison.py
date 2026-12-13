@@ -151,8 +151,16 @@ class RelayComparisonTests(unittest.TestCase):
                                              {"matched": 2, "mismatched": 1, "needs_review": 2})
                             self.assertEqual(report["pairs"][2]["before_status"], "rejected")
                             self.assertIsNone(report["pairs"][2]["mismatched_fields"])
+                            self.assertEqual(report["pairs"][2]["review_sides"], {"before": {
+                                "status": "rejected", "http_status": 422,
+                                "reason": "validation_rejected", "issue_count": 1, "fields": [],
+                            }})
                             self.assertEqual(report["pairs"][3]["invalid_fixture_sides"], ["before"])
+                            self.assertEqual(report["pairs"][3]["review_sides"], {"before": {
+                                "status": "failed", "reason": "invalid_fixture",
+                            }})
                             self.assertEqual(report["pairs"][4]["status"], "matched")
+                            self.assertNotIn("review_sides", report["pairs"][4])
             mt5.assert_not_called()
             solana.assert_not_awaited()
             sync_http.assert_not_called()
@@ -161,6 +169,41 @@ class RelayComparisonTests(unittest.TestCase):
             for name, payload in fixtures.items():
                 self.assertEqual((root / name).read_bytes(), payload)
             self.assertEqual(set(root.iterdir()), {manifest, *(root / name for name in fixtures)})
+
+    def test_comparison_review_sides_redact_body_and_validation_details(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "private-validation.json").write_bytes(
+                b'{"engine":"mt5","symbol":"PRIVATE-SYMBOL","action":"buy","volume":0,"PRIVATE-FIELD":1}')
+            (root / "private-body.json").write_bytes(b'\xef\xbb\xbf{}')
+            (root / "private-empty.json").write_bytes(b'')
+            manifest = root / "private-manifest.json"
+            manifest.write_text(json.dumps([
+                {"before": "private-validation.json", "after": "private-body.json"},
+                {"before": "private-empty.json", "after": "private-validation.json"},
+                {"before": "missing.json", "after": "../outside.json"},
+            ]), encoding="utf-8")
+            output, error = io.StringIO(), io.StringIO()
+            with redirect_stdout(output), redirect_stderr(error):
+                code = main(["--in-process", "--compare-manifest", str(manifest)])
+            self.assertEqual(code, 1)
+            self.assertEqual(error.getvalue(), "")
+            self.assertNotIn("private-", output.getvalue().lower())
+            self.assertNotIn("missing.json", output.getvalue())
+            self.assertNotIn("outside.json", output.getvalue())
+            report = json.loads(output.getvalue())
+            self.assertEqual(report["counts"], {"matched": 0, "mismatched": 0, "needs_review": 3})
+            validation = {"status": "rejected", "http_status": 422,
+                          "reason": "validation_rejected", "issue_count": 2, "fields": ["volume"]}
+            self.assertEqual(report["pairs"][0]["review_sides"], {
+                "before": validation,
+                "after": {"status": "rejected", "http_status": 400, "reason": "invalid_utf8"},
+            })
+            self.assertEqual(report["pairs"][1]["review_sides"], {
+                "before": {"status": "failed", "reason": "inspection_failed"}, "after": validation,
+            })
+            invalid = {"status": "failed", "reason": "invalid_fixture"}
+            self.assertEqual(report["pairs"][2]["review_sides"], {"before": invalid, "after": invalid})
 
     def test_comparison_manifest_junit_distinguishes_failures_and_review_errors(self):
         valid = b'{"engine":"mt5","symbol":"PRIVATE-SYMBOL","action":"buy","volume":1}'

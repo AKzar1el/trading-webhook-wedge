@@ -130,6 +130,14 @@ class LocalRelaySmokeTests(unittest.TestCase):
                     self.assertEqual(len(report["pairs"]), len(subset))
                     if len(subset) >= 2:
                         self.assertEqual(report["pairs"][1]["mismatched_fields"], ["volume"])
+                    if code == 1:
+                        self.assertEqual(report["pairs"][2]["review_sides"], {"after": {
+                            "status": "rejected", "http_status": 422,
+                            "reason": "validation_rejected", "issue_count": 1, "fields": [],
+                        }})
+                        self.assertEqual(report["pairs"][3]["review_sides"], {"after": {
+                            "status": "failed", "reason": "invalid_fixture",
+                        }})
 
             result = run(entries, "--junit")
             self.assertEqual(result.returncode, 1, result.stderr)
