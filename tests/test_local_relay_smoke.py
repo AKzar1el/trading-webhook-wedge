@@ -150,6 +150,56 @@ class LocalRelaySmokeTests(unittest.TestCase):
             self.assertEqual(suite.find("testcase").get("name"), "comparison-setup")
             self.assertIsNotNone(suite.find("testcase/error"))
 
+    def test_disposable_http_raw_alert_inspection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            valid = root / "private-valid.json"
+            rejected = root / "private-rejected.json"
+            invalid_body = root / "private-body.json"
+            valid.write_bytes(b'{"engine":"mt5","symbol":"PRIVATE-SYMBOL","action":"buy","volume":12345}')
+            rejected.write_bytes(b'{"engine":"mt5","symbol":"PRIVATE-SYMBOL","action":"buy","volume":-1}')
+            invalid_body.write_bytes(b'\xff')
+            original = {p.name: p.read_bytes() for p in root.iterdir()}
+
+            def run(paths):
+                args = [sys.executable, "-B", str(ROOT / "local_relay_smoke.py")]
+                for path in paths:
+                    args.extend(("--inspect-alert-file", path.name))
+                result = subprocess.run(
+                    args, cwd=root, capture_output=True, text=True, timeout=60, check=False,
+                    env={**os.environ, "WEDGE_API_KEY": "private-test-key",
+                         "WEDGE_ENABLE_LIVE_MT5": "0", "WEDGE_ENABLE_SOLANA_QUOTES": "0",
+                         "DISCORD_WEBHOOK_URL": "", "TELEGRAM_BOT_TOKEN": "", "TELEGRAM_CHAT_ID": ""},
+                )
+                self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, original)
+                for private in ("private-symbol", "12345", "private-valid", "private-rejected",
+                                "private-body", "private-missing", "private-test-key", "request_id"):
+                    self.assertNotIn(private, (result.stdout + result.stderr).lower())
+                return result
+
+            result = run([valid])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {
+                "report_format": "redacted_inspection_summary", "status": "passed",
+                "simulated": 1, "rejected": 0, "failed": 0, "transport": "local_http",
+                "preflight": "passed", "alerts": [
+                    {"index": 1, "status": "simulated", "http_status": 200, "platform": "MT5"},
+                ],
+            })
+            result = run([rejected, root / "private-missing.json", invalid_body, valid])
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {
+                "report_format": "redacted_inspection_summary", "status": "needs_review",
+                "simulated": 1, "rejected": 2, "failed": 1, "transport": "local_http",
+                "preflight": "passed", "alerts": [
+                    {"index": 1, "status": "rejected", "http_status": 422,
+                     "reason": "validation_rejected", "issue_count": 1, "fields": ["volume"]},
+                    {"index": 2, "status": "failed", "reason": "inspection_failed"},
+                    {"index": 3, "status": "rejected", "http_status": 400, "reason": "invalid_utf8"},
+                    {"index": 4, "status": "simulated", "http_status": 200, "platform": "MT5"},
+                ],
+            })
+
     def test_builtin_suite_junit_reports_six_passed_cases(self):
         result = subprocess.run(
             [sys.executable, "-B", str(ROOT / "local_relay_smoke.py"), "--junit"],

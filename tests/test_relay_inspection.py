@@ -183,6 +183,23 @@ class RelayInspectionTests(unittest.TestCase):
             self.assertEqual((report["status"], report["simulated"], len(report["alerts"])),
                              ("passed", 1, 1))
 
+    def test_loopback_inspection_refuses_unsimulated_preflight(self):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch("relay_rehearsal.httpx.Client") as client, \
+                patch("relay_rehearsal.preflight", return_value={"status": "failed"}) as preflight, \
+                patch("relay_rehearsal.inspect_batch") as inspect, \
+                patch.dict(os.environ, {"WEDGE_API_KEY": "synthetic-key"}), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            code = main(["--port", "8000", "--inspect-summary", "--inspect-alert-file", "alert.json"])
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("simulation mode", stderr.getvalue())
+        self.assertNotIn("synthetic-key", stderr.getvalue())
+        preflight.assert_called_once()
+        inspect.assert_not_called()
+        client.assert_called_once_with(base_url="http://127.0.0.1:8000", timeout=5.0,
+                                       follow_redirects=False, trust_env=False)
+
     def test_file_bounds_and_option_conflicts(self):
         for payload in (b"", b" " * 16385):
             code, output, error = self.inspect(payload)
@@ -192,6 +209,7 @@ class RelayInspectionTests(unittest.TestCase):
             ["--in-process", "--inspect-summary"],
             ["--inspect-summary", "--inspect-alert-file", "alert.json"],
             ["--inspect-alert-file", "alert.json"],
+            ["--port", "8000", "--inspect-alert-file", "alert.json"],
             ["--in-process", "--inspect-alert-file", "alert.json", "--port", "8000"],
             ["--in-process", "--inspect-alert-file", "alert.json", "--preflight"],
             ["--in-process", "--inspect-alert-file", "alert.json", "--suite-file", "suite.json"],
