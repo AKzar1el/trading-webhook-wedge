@@ -372,10 +372,8 @@ def rehearse(client, key, cases=_CASES):
         if validation != {"status": "valid", "engine": engine}:
             raise RehearsalError(f"{platform}: unexpected validation acknowledgement.")
         ack = _post(client, "/webhook/simulate", payload, headers, engine)
+        _validate_simulation_acknowledgement(ack, platform, platform)
         details = ack.get("details")
-        if (ack.get("status") != "simulated" or ack.get("platform") != platform
-                or not isinstance(details, dict)):
-            raise RehearsalError(f"{platform}: unexpected simulation acknowledgement.")
         mismatched = [field for field, value in expected.items()
                       if type(details.get(field)) is not type(value) or details[field] != value]
         if mismatched:
@@ -386,7 +384,7 @@ def rehearse(client, key, cases=_CASES):
 
 
 def _validate_simulation_acknowledgement(body, label, expected_platform=None):
-    """Use the archive readers' strict intent contract for expectation-free workflows."""
+    """Use the archive readers' strict intent contract for all relay workflows."""
     import quote_report
     import reconciliation_report
 
