@@ -483,11 +483,21 @@ def compare_manifest(client, key, root, entries):
                 invalid_sides.append(side)
         if invalid_sides:
             case["invalid_fixture_sides"] = invalid_sides
+            case["review_sides"] = {
+                side: {"status": "failed", "reason": "invalid_fixture"} for side in invalid_sides
+            }
         else:
             report = compare_alerts(client, key, paths)
             case.update(status=report["status"], mismatched_fields=report["mismatched_fields"],
                         before_status=report["alerts"][0]["status"],
                         after_status=report["alerts"][1]["status"])
+            if report["status"] == "needs_review":
+                # Reuse the inspector's allowlisted projection, not private response details.
+                case["review_sides"] = {
+                    side: {key: value for key, value in row.items() if key != "index"}
+                    for side, row in zip(("before", "after"), inspection_summary(report)["alerts"])
+                    if row["status"] != "simulated"
+                }
         counts[case["status"]] += 1
         pairs.append(case)
     status = ("needs_review" if counts["needs_review"] else
