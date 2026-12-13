@@ -131,12 +131,66 @@ class RelayInspectionTests(unittest.TestCase):
             self.assertEqual(exc.exception.code, 2)
             client.assert_not_called()
 
+    def test_redacted_inspection_summary_keeps_order_and_hides_private_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            valid = root / "private-valid.json"
+            invalid = root / "private-invalid.json"
+            body = root / "private-body.json"
+            missing = root / "private-missing.json"
+            valid.write_bytes(b'{"engine":"mt5","symbol":"PRIVATE-SYMBOL","action":"buy","volume":12345}')
+            invalid.write_bytes(b'{"engine":"mt5","symbol":"PRIVATE-SYMBOL","action":"buy","volume":-1}')
+            body.write_bytes(b'\xff')
+            original = {p.name: p.read_bytes() for p in root.iterdir()}
+
+            def run(paths):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                args = ["--in-process", "--inspect-summary"]
+                for path in paths:
+                    args.extend(("--inspect-alert-file", str(path)))
+                with patch.object(webhook, "execute_mt5_order") as mt5, \
+                        patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana, \
+                        patch.object(webhook, "notify_safely", new_callable=AsyncMock) as notify, \
+                        patch.object(httpx.HTTPTransport, "handle_request", side_effect=AssertionError("network prohibited")), \
+                        patch.object(httpx.AsyncHTTPTransport, "handle_async_request", side_effect=AssertionError("network prohibited")), \
+                        redirect_stdout(stdout), redirect_stderr(stderr):
+                    code = main(args)
+                mt5.assert_not_called()
+                solana.assert_not_called()
+                notify.assert_not_called()
+                self.assertEqual(stderr.getvalue(), "")
+                self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, original)
+                for private in ("PRIVATE-SYMBOL", "12345", "private-valid", "private-invalid",
+                                "private-body", "private-missing", "request_id", "details"):
+                    self.assertNotIn(private, stdout.getvalue())
+                return code, json.loads(stdout.getvalue())
+
+            code, report = run([valid, invalid, body, missing])
+            self.assertEqual(code, 1)
+            self.assertEqual(report, {
+                "report_format": "redacted_inspection_summary", "status": "needs_review",
+                "simulated": 1, "rejected": 2, "failed": 1, "transport": "in_process",
+                "alerts": [
+                    {"index": 1, "status": "simulated", "http_status": 200, "platform": "MT5"},
+                    {"index": 2, "status": "rejected", "http_status": 422,
+                     "reason": "validation_rejected", "issue_count": 1, "fields": ["volume"]},
+                    {"index": 3, "status": "rejected", "http_status": 400, "reason": "invalid_utf8"},
+                    {"index": 4, "status": "failed", "reason": "inspection_failed"},
+                ],
+            })
+            code, report = run([valid])
+            self.assertEqual(code, 0)
+            self.assertEqual((report["status"], report["simulated"], len(report["alerts"])),
+                             ("passed", 1, 1))
+
     def test_file_bounds_and_option_conflicts(self):
         for payload in (b"", b" " * 16385):
             code, output, error = self.inspect(payload)
             self.assertEqual((code, output), (1, ""))
             self.assertIn("Alert file must contain", error)
         for args in (
+            ["--in-process", "--inspect-summary"],
+            ["--inspect-summary", "--inspect-alert-file", "alert.json"],
             ["--inspect-alert-file", "alert.json"],
             ["--in-process", "--inspect-alert-file", "alert.json", "--port", "8000"],
             ["--in-process", "--inspect-alert-file", "alert.json", "--preflight"],

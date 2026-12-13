@@ -191,6 +191,14 @@ python relay_rehearsal.py --in-process --inspect-alert-file alert-a.json --inspe
 
 Batch output lists each result by its one-based argument index, without printing file paths, and counts `simulated`, `rejected` and `failed` alerts. It continues after a rejected or unreadable file and exits 1 with `status: needs_review` if any file needs attention; otherwise it exits 0 with `status: passed`. Each file retains the original byte limit. A single file keeps its original output format. This is offline inspection, not proof of an independently expected result or execution readiness.
 
+For integration triage where normalized intent values must remain private, add `--inspect-summary`:
+
+```bash
+python relay_rehearsal.py --in-process --inspect-alert-file alert-a.json --inspect-alert-file alert-b.json --inspect-summary
+```
+
+The redacted JSON uses the same indexed batch format even for one alert. It reports counts and per-alert status, HTTP status when available, platform for simulations, and stable rejection categories. HTTP 422 includes the issue count and recognized affected schema fields only; body-level issues may have an empty field list. Known HTTP 400 body errors have stable reason codes. Unreadable or otherwise failed inspections report `inspection_failed` without private diagnostics. No paths, correlation IDs, intent values or raw error messages are included. Exit 0 means every alert simulated; exit 1 means at least one requires review. Use the original private inspector for details. This is not an independent expectation, historical acknowledgement, quote or execution check.
+
 To compare an old and revised relay template without creating expectation or acknowledgement files, run:
 
 ```bash
