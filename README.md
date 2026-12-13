@@ -133,6 +133,25 @@ regression cannot turn these probes into valid orders. A successful report adds
 redacted route/credential-variant diagnostic. No ordinary webhook, adapter, notification,
 or quote request is involved. Plain `--preflight` remains GET-only and unchanged.
 
+To also verify the HTTP request framing contract before rehearsing alerts, run:
+
+```bash
+python relay_rehearsal.py --in-process --preflight --check-auth --check-framing
+```
+
+Omit `--in-process` to check your own trusted loopback server with its configured key.
+`--check-framing` requires `--preflight` and only runs after both adapters report
+simulation mode. It checks seven cases on each of `/webhook/validate` and
+`/webhook/simulate`: unsupported and duplicate media types, compressed and duplicate
+content encodings (HTTP 415), a partial representation (HTTP 400), and fixed-length
+and chunked bodies one byte above the 16 KiB limit (HTTP 413). Each response must
+have the documented redacted error, `Cache-Control: no-store`, the matching request
+ID, and the `Accept-Encoding: identity` hint only for encoding rejection. All bodies
+contain invalid UTF-8 rather than alerts. Success adds
+`"framing_contract": {"status": "passed", "checks": 14}`; a mismatch exits 1 with
+a redacted route and case diagnostic. This checks handled application responses,
+not every malformed wire-level request or an upstream proxy's behavior.
+
 ### Run the local relay rehearsal
 
 For a one-command check of the actual local HTTP integration, run after installing the dependencies:
@@ -141,7 +160,7 @@ For a one-command check of the actual local HTTP integration, run after installi
 python local_relay_smoke.py
 ```
 
-This starts a disposable Uvicorn server on an OS-assigned loopback port, runs the actual rehearsal CLI preflight (including all 12 authentication rejection checks) and all six checked-in example cases over HTTP, and shuts the server down. It uses a fresh temporary key and disables live execution, quotes, notifications and outbound HTTP from the server. No existing server or configured key is required. Exit 0 confirms the preflight and all six cases passed; exit 1 indicates a failed smoke check. CI runs this separately from the mocked/ASGI unit tests on Linux and Windows. It verifies the local HTTP path, not production relay routing or broker connectivity.
+This starts a disposable Uvicorn server on an OS-assigned loopback port, runs the actual rehearsal CLI preflight (including all 12 authentication and 14 framing rejection checks) and all six checked-in example cases over HTTP, and shuts the server down. It uses a fresh temporary key and disables live execution, quotes, notifications and outbound HTTP from the server. No existing server or configured key is required. Exit 0 confirms the preflight and all six cases passed; exit 1 indicates a failed smoke check. CI runs this separately from the mocked/ASGI unit tests on Linux and Windows. It verifies the local HTTP path, not production relay routing or broker connectivity.
 
 To rehearse your own [relay regression suite](#run-a-reusable-relay-regression-suite) over the same disposable HTTP transport, without starting a server or configuring a key:
 
@@ -245,7 +264,7 @@ python local_relay_smoke.py --compare-manifest examples/relay/comparison.json
 python local_relay_smoke.py --compare-manifest examples/relay/comparison.json --junit > migration-http.xml
 ```
 
-The runner starts an isolated loopback server, disables execution, quotes and notifications, verifies all 12 authentication checks, and compares each pair through the actual HTTP simulation route. The JSON report adds `transport: local_http` and `preflight: passed` to the redacted comparison results. JUnit retains the same numbered pair outcomes; setup failures produce a setup error. Exit 0 means all pairs matched, 2 means intent changed without review failures, and 1 means at least one pair needs review or setup failed. The synthetic manifest intentionally exits 1. This is a local HTTP contract test, not production relay routing or execution readiness. For an already-running trusted loopback Wedge with both adapters simulated, you can also use `python relay_rehearsal.py --port 8000 --compare-manifest comparison.json` with its configured key; it requires an explicit port and successful simulation preflight.
+The runner starts an isolated loopback server, disables execution, quotes and notifications, verifies all 12 authentication and 14 framing rejection checks, and compares each pair through the actual HTTP simulation route. The JSON report adds `transport: local_http` and `preflight: passed` to the redacted comparison results. JUnit retains the same numbered pair outcomes; setup failures produce a setup error. Exit 0 means all pairs matched, 2 means intent changed without review failures, and 1 means at least one pair needs review or setup failed. The synthetic manifest intentionally exits 1. This is a local HTTP contract test, not production relay routing or execution readiness. For an already-running trusted loopback Wedge with both adapters simulated, you can also use `python relay_rehearsal.py --port 8000 --compare-manifest comparison.json` with its configured key; it requires an explicit port and successful simulation preflight.
 
 To regression-test your own relay alert, save its original JSON body in `alert.json` and the independently expected normalized intent in `expected.json`. For example, `alert.json`:
 
