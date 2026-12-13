@@ -1,10 +1,11 @@
 """Prevent false-green relay checks on ambiguous HTTP acknowledgements."""
 
+import json
 import unittest
 
 import httpx
 
-from relay_rehearsal import RehearsalError, _CASES, inspect_alert, preflight, rehearse
+from relay_rehearsal import RehearsalError, _CASES, capture_simulation, inspect_alert, preflight, rehearse
 
 
 VALIDATION = b'{"status":"valid","engine":"mt5"}'
@@ -14,6 +15,56 @@ SIMULATION = (b'{"status":"simulated","platform":"MT5","details":{"mock":true,'
 
 
 class RelayResponseContractTests(unittest.TestCase):
+    def test_expectation_free_workflows_reject_invalid_simulated_intent(self):
+        for payload, platform, intent in _CASES:
+            valid = {**intent, "comment": "Simulation only."}
+            invalid = [
+                {**valid, "comment": ["private-value"]},
+                {**valid, "private-extra": "private-value"},
+                {field: value for field, value in valid.items() if field != "comment"},
+            ]
+            if platform == "MT5":
+                invalid.extend({**valid, **change} for change in (
+                    {"volume": -0.1}, {"action": "private-value"},
+                    {"magic_number": str(2**63)}, {"symbol": " "},
+                ))
+            else:
+                invalid.extend({**valid, **change} for change in (
+                    {"amount": 0}, {"amount": 2**53}, {"slippage_bps": 10001},
+                    {"input_mint": "private-value"}, {"output_mint": valid["input_mint"]},
+                ))
+            for details in [valid, *invalid]:
+                with self.subTest(platform=platform, valid=details is valid, fields=list(details)):
+                    def handler(request):
+                        body = ({"status": "valid", "engine": platform.lower()}
+                                if request.url.path.endswith("/validate") else
+                                {"status": "simulated", "platform": platform, "details": details})
+                        return httpx.Response(200, json=body, headers={
+                            "X-Wedge-Request-ID": request.headers["X-Wedge-Request-ID"]})
+
+                    with httpx.Client(base_url="http://127.0.0.1:8000",
+                                      transport=httpx.MockTransport(handler)) as client:
+                        for workflow in (inspect_alert, capture_simulation):
+                            if details is valid:
+                                result = workflow(client, "test-key", json.dumps(payload).encode())
+                                self.assertEqual(result["status"], "simulated")
+                            else:
+                                with self.assertRaisesRegex(RehearsalError, "unexpected simulation acknowledgement") as error:
+                                    workflow(client, "test-key", json.dumps(payload).encode())
+                                self.assertNotIn("private-value", str(error.exception))
+
+    def test_capture_rejects_non_string_validation_engine(self):
+        def handler(request):
+            self.assertEqual(request.url.path, "/webhook/validate")
+            return httpx.Response(200, json={"status": "valid", "engine": ["private-value"]},
+                                  headers={"X-Wedge-Request-ID": request.headers["X-Wedge-Request-ID"]})
+
+        with httpx.Client(base_url="http://127.0.0.1:8000",
+                          transport=httpx.MockTransport(handler)) as client:
+            with self.assertRaisesRegex(RehearsalError, "unexpected validation acknowledgement") as error:
+                capture_simulation(client, "test-key", b"{}")
+        self.assertNotIn("private-value", str(error.exception))
+
     def test_invalid_validation_wire_response_stops_rehearsal(self):
         bodies = (
             b'{"status":"private-value","status":"valid","engine":"mt5"}',

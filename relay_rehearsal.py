@@ -385,19 +385,36 @@ def rehearse(client, key, cases=_CASES):
     return results
 
 
+def _validate_simulation_acknowledgement(body, label, expected_platform=None):
+    """Use the archive readers' strict intent contract for expectation-free workflows."""
+    import quote_report
+    import reconciliation_report
+
+    platform = body.get("platform")
+    if (platform not in ("MT5", "Solana") or
+            (expected_platform is not None and platform != expected_platform)):
+        raise RehearsalError(f"{label}: unexpected simulation acknowledgement.")
+    try:
+        raw = json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        if platform == "MT5":
+            reconciliation_report._simulation_context(raw)
+        else:
+            quote_report._simulation_context(raw)
+    except (ValueError, RecursionError, OverflowError):
+        raise RehearsalError(f"{label}: unexpected simulation acknowledgement.") from None
+
+
 def capture_simulation(client, key, payload):
     """Capture the actual simulated acknowledgement for an archived alert."""
     headers = {"X-Wedge-Key": key, "X-Wedge-Request-ID": f"capture-{uuid4().hex}",
                "Content-Type": "application/json"}
     validation = _post(client, "/webhook/validate", payload, headers, "capture")
-    platform = {"mt5": "MT5", "solana": "Solana"}.get(validation.get("engine"))
-    if platform is None or validation != {"status": "valid", "engine": platform.lower()}:
+    platform = next((name for _, name, _ in _CASES
+                     if validation == {"status": "valid", "engine": name.lower()}), None)
+    if platform is None:
         raise RehearsalError("Capture: unexpected validation acknowledgement.")
     ack = _post(client, "/webhook/simulate", payload, headers, "capture")
-    if (set(ack) != {"status", "platform", "details"} or ack["status"] != "simulated"
-            or ack["platform"] != platform or not isinstance(ack["details"], dict)
-            or ack["details"].get("mock") is not True):
-        raise RehearsalError("Capture: unexpected simulation acknowledgement.")
+    _validate_simulation_acknowledgement(ack, "Capture", platform)
     return ack
 
 
@@ -419,14 +436,11 @@ def inspect_alert(client, key, payload):
             raise RehearsalError("Inspect: unexpected invalid-body response.")
         return {"status": "rejected", "http_status": status,
                 "error": body["detail"]}
-    platform = body.get("platform")
+    _validate_simulation_acknowledgement(body, "Inspect")
+    platform = body["platform"]
     template = next((fields for _, name, fields in _CASES if name == platform), None)
-    details = body.get("details")
-    if (set(body) != {"status", "platform", "details"} or body["status"] != "simulated"
-            or template is None or not isinstance(details, dict)
-            or details.get("mock") is not True
-            or any(type(details.get(field)) is not type(sample)
-                   for field, sample in template.items())):
+    details = body["details"]
+    if any(type(details.get(field)) is not type(sample) for field, sample in template.items()):
         raise RehearsalError("Inspect: unexpected simulation acknowledgement.")
     return {"status": "simulated", "http_status": status, "platform": platform,
             "details": {field: details[field] for field in template}}
