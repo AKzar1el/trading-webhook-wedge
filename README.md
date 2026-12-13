@@ -237,6 +237,9 @@ modify input files. For an existing trusted loopback server, use
 with its configured key; inspection is refused unless simulation preflight passes.
 Unredacted inspection remains in-process only. Inspection has no independent
 expectations and does not support JUnit; use a regression suite for that purpose.
+An HTTP 200 response counts as simulated only if its acknowledgement satisfies
+the archived MT5 or Solana acknowledgement contract. Malformed acknowledgements
+are inspection failures, not valid intent for migration comparisons.
 
 To compare an old and revised relay template without creating expectation or acknowledgement files, run:
 
@@ -366,7 +369,7 @@ If you kept the original raw alert but did not save its simulated response, crea
 python relay_rehearsal.py --in-process --capture-alert-file alert.json --output-file simulation.json
 ```
 
-The command sends the original alert bytes (up to 16 KiB) through validation and simulation only, checks both response correlation IDs, and writes the actual simulated acknowledgement as UTF-8 JSON without a BOM. The output must be a new file; existing files, including the input alert, are never overwritten. Exit 0 means the file was created; invalid alerts or file errors exit 1 with a redacted diagnostic.
+The command sends the original alert bytes (up to 16 KiB) through validation and simulation only, checks both response correlation IDs, validates the simulated acknowledgement against the archive reader's contract, and writes it as UTF-8 JSON without a BOM. The output must be a new file; existing files, including the input alert, are never overwritten. Exit 0 means the file was created; invalid alerts, malformed acknowledgements or file errors exit 1 with a redacted diagnostic.
 
 Use the resulting file directly with `reconciliation_report.py ack.json --simulation-file simulation.json` for MT5 partial or unknown outcomes, or `quote_report.py quote.json simulation.json` for saved Solana quotes. This is a new simulation of archived intent using the current code, not a reconstruction of a historical response, proof of execution, or permission to retry. Unlike a rehearsal with an independent expectation, capture mode does not verify that the normalized intent matches your intended outcome. It never calls a live adapter or quote provider and cannot be combined with the suite or expectation options.
 
