@@ -402,6 +402,36 @@ def inspect_batch(client, key, alert_files):
             "failed": counts["failed"], "alerts": results}
 
 
+def inspection_summary(report):
+    """Project a batch into shareable triage metadata, never raw intent or diagnostics."""
+    fields = {"engine", "symbol", "action", "volume", "slippage", "magic_number"}
+    alerts = []
+    for result in report["alerts"]:
+        status = result["status"]
+        row = {"index": result["index"], "status": status}
+        if status == "simulated":
+            row.update(http_status=200, platform=result["platform"])
+        elif status == "rejected":
+            row["http_status"] = result["http_status"]
+            if result["http_status"] == 422:
+                # Only known schema field names are safe to publish; never copy locations or messages.
+                issues = result["issues"]
+                row["reason"] = "validation_rejected"
+                row["issue_count"] = len(issues)
+                row["fields"] = sorted({loc[1] for issue in issues if
+                                        len(loc := issue["loc"]) == 2 and loc[0] == "body"
+                                        and loc[1] in fields})
+            else:
+                row["reason"] = next((name for name, message in _BODY_ERRORS.items()
+                                      if result["error"] == message), "body_rejected")
+        else:
+            row["reason"] = "inspection_failed"
+        alerts.append(row)
+    return {"report_format": "redacted_inspection_summary",
+            **{name: report[name] for name in ("status", "simulated", "rejected", "failed")},
+            "alerts": alerts}
+
+
 def compare_alerts(client, key, alert_files):
     """Compare two valid alerts using the current normalized simulation intent."""
     report = inspect_batch(client, key, alert_files)
@@ -561,12 +591,16 @@ def main(argv=None):
                         help="Emit a redacted JUnit XML report (suite or comparison manifest).")
     parser.add_argument("--inspect-alert-file", action="append",
                         help="Preview raw alert intent or rejection (in-process only; repeat for a batch).")
+    parser.add_argument("--inspect-summary", action="store_true",
+                        help="Emit redacted inspection triage metadata without alert values.")
     parser.add_argument("--compare-alert-files", nargs=2, metavar=("BEFORE", "AFTER"),
                         help="Compare normalized intent for two raw alerts (in-process only).")
     parser.add_argument("--compare-manifest", help="Compare before/after alert pairs (in-process or explicit loopback port).")
     parser.add_argument("--capture-alert-file", help="Archived raw alert to capture as a simulated acknowledgement.")
     parser.add_argument("--output-file", help="New UTF-8 acknowledgement file (capture mode only).")
     args = parser.parse_args(argv)
+    if args.inspect_summary and args.inspect_alert_file is None:
+        parser.error("--inspect-summary requires --inspect-alert-file")
     if args.check_auth and not args.preflight:
         parser.error("--check-auth requires --preflight")
     if args.junit and not (args.suite_file or args.compare_manifest):
@@ -647,7 +681,10 @@ def main(argv=None):
             print(json.dumps(report, indent=2, allow_nan=False))
             return {"matched": 0, "mismatched": 2, "needs_review": 1}[report["status"]]
         if args.inspect_alert_file is not None:
-            if len(args.inspect_alert_file) == 1:
+            if args.inspect_summary:
+                with _in_process_client() as (client, key):
+                    report = inspection_summary(inspect_batch(client, key, args.inspect_alert_file))
+            elif len(args.inspect_alert_file) == 1:
                 payload = _read_fixture(args.inspect_alert_file[0], "Alert")
                 with _in_process_client() as (client, key):
                     report = inspect_alert(client, key, payload)
