@@ -273,8 +273,52 @@ def check_auth_contract(client, key):
     return {"status": "passed", "checks": checks}
 
 
-def preflight(client, key, *, check_auth=False):
-    """Check local ingress and simulation configuration; optionally test auth rejection."""
+def check_framing_contract(client, key):
+    """Verify bounded HTTP rejections without sending a valid alert."""
+    json_type = [("Content-Type", "application/json")]
+    media_error = "Unsupported webhook media type."
+    encoding_error = "Unsupported webhook content encoding."
+    size_error = "Webhook body exceeds 16384 bytes."
+    variants = (
+        ("non-JSON media", [("Content-Type", "text/plain")], "small", 415, media_error, []),
+        ("duplicate media", json_type * 2, "small", 415, media_error, []),
+        ("compressed encoding", json_type + [("Content-Encoding", "gzip")],
+         "small", 415, encoding_error, ["identity"]),
+        ("duplicate encoding", json_type + [("Content-Encoding", "identity")] * 2,
+         "small", 415, encoding_error, ["identity"]),
+        ("partial representation", json_type + [("Content-Range", "bytes 0-0/2")],
+         "small", 400, "Invalid webhook body framing.", []),
+        ("declared oversized body", json_type, "large", 413, size_error, []),
+        ("chunked oversized body", json_type, "chunked", 413, size_error, []),
+    )
+    checks = 0
+    for path in ("/webhook/validate", "/webhook/simulate"):
+        for label, extra_headers, size, status, detail, hint in variants:
+            request_id = uuid4().hex
+            headers = [("X-Wedge-Key", key), ("X-Wedge-Request-ID", request_id)] + extra_headers
+            # Every body is invalid UTF-8, even if a framing guard regresses.
+            if size == "chunked":
+                content = iter((b"\xff" * 8192, b"\xff" * 8192, b"\xff"))
+            else:
+                content = b"\xff" * (16385 if size == "large" else 1)
+            stage = f"POST {path}, {label}"
+            try:
+                response = client.post(path, headers=headers, content=content, follow_redirects=False)
+                if (response.status_code != status
+                        or "no-store" not in {part.strip().lower() for part in
+                                              response.headers.get("Cache-Control", "").split(",")}
+                        or response.headers.get_list("X-Wedge-Request-ID") != [request_id]
+                        or response.headers.get_list("Accept-Encoding") != hint
+                        or _decode_response(response.content) != {"detail": detail}):
+                    raise RehearsalError(f"{stage}: framing contract failed.")
+            except (httpx.HTTPError, ValueError, RecursionError):
+                raise RehearsalError(f"{stage}: invalid framing response.") from None
+            checks += 1
+    return {"status": "passed", "checks": checks}
+
+
+def preflight(client, key, *, check_auth=False, check_framing=False):
+    """Check local ingress and simulation modes, with optional rejection probes."""
     if not key:
         raise RehearsalError("Set WEDGE_API_KEY to the local server's configured key.")
     if _get_probe(client, "/health") != {"status": "online"}:
@@ -290,6 +334,8 @@ def preflight(client, key, *, check_auth=False):
               "health": "online", "readiness": "ready", "capabilities": modes}
     if check_auth and report["status"] == "passed":
         report["auth_contract"] = check_auth_contract(client, key)
+    if check_framing and report["status"] == "passed":
+        report["framing_contract"] = check_framing_contract(client, key)
     return report
 
 
@@ -592,6 +638,8 @@ def main(argv=None):
                         help="Check liveness, readiness and simulated adapter modes without sending an alert.")
     parser.add_argument("--check-auth", action="store_true",
                         help="With --preflight, verify credential rejection on safe endpoints.")
+    parser.add_argument("--check-framing", action="store_true",
+                        help="With --preflight, verify media, encoding, framing and upload-limit rejection.")
     parser.add_argument("--in-process", action="store_true",
                         help="Exercise the local ASGI app without a server or API key.")
     parser.add_argument("--alert-file", help="Raw JSON alert to validate and simulate.")
@@ -613,6 +661,8 @@ def main(argv=None):
         parser.error("--inspect-summary requires --inspect-alert-file")
     if args.check_auth and not args.preflight:
         parser.error("--check-auth requires --preflight")
+    if args.check_framing and not args.preflight:
+        parser.error("--check-framing requires --preflight")
     if args.junit and not (args.suite_file or args.compare_manifest):
         parser.error("--junit requires --suite-file or --compare-manifest")
     if args.preflight and any(value is not None for value in (
@@ -660,12 +710,14 @@ def main(argv=None):
         if args.preflight:
             if args.in_process:
                 with _in_process_client() as (client, key):
-                    report = preflight(client, key, check_auth=args.check_auth)
+                    report = preflight(client, key, check_auth=args.check_auth,
+                                       check_framing=args.check_framing)
                 report["transport"] = "in_process"
             else:
                 with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=5.0,
                                   follow_redirects=False, trust_env=False) as client:
-                    report = preflight(client, os.getenv("WEDGE_API_KEY", ""), check_auth=args.check_auth)
+                    report = preflight(client, os.getenv("WEDGE_API_KEY", ""), check_auth=args.check_auth,
+                                       check_framing=args.check_framing)
                 report["transport"] = "local_http"
             print(json.dumps(report, indent=2))
             return 0 if report["status"] == "passed" else 1

@@ -119,11 +119,12 @@ def smoke(suite_file=None, *, comparison_file=None):
                         raise RuntimeError("Disposable local server did not start.")
                     time.sleep(0.02)
 
-                preflight = run_rehearsal(port, "--preflight", "--check-auth")
+                preflight = run_rehearsal(port, "--preflight", "--check-auth", "--check-framing")
                 if preflight != {
                     "status": "passed", "health": "online", "readiness": "ready",
                     "capabilities": {"mt5": "simulated", "solana": "simulated"},
                     "auth_contract": {"status": "passed", "checks": 12},
+                    "framing_contract": {"status": "passed", "checks": 14},
                     "transport": "local_http",
                 }:
                     raise RuntimeError("Local simulation preflight did not pass.")
