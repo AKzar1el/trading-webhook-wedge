@@ -1,6 +1,7 @@
 """Exercise the local relay contract without dispatching a webhook."""
 
 import argparse
+import csv
 import json
 import math
 import os
@@ -638,6 +639,25 @@ def compare_manifest(client, key, root, entries):
     return {"status": status, "counts": counts, "pairs": pairs, "transport": "in_process"}
 
 
+def write_comparison_csv(report, stream):
+    """Export only the redacted comparison projection, in input order."""
+    columns = ("index", "status", "mismatched_fields", "before_status", "after_status",
+               "before_reason", "after_reason", "before_http_status", "after_http_status",
+               "before_issue_count", "after_issue_count", "before_fields", "after_fields")
+    writer = csv.DictWriter(stream, fieldnames=columns, lineterminator="\n")
+    writer.writeheader()
+    for pair in report["pairs"]:
+        row = {"index": pair["index"], "status": pair["status"],
+               "mismatched_fields": ";".join(pair["mismatched_fields"] or [])}
+        for side in ("before", "after"):
+            detail = pair.get("review_sides", {}).get(side, {})
+            row[f"{side}_status"] = pair.get(f"{side}_status", detail.get("status"))
+            for field in ("reason", "http_status", "issue_count"):
+                row[f"{side}_{field}"] = detail.get(field)
+            row[f"{side}_fields"] = ";".join(detail.get("fields", []))
+        writer.writerow(row)
+
+
 def comparison_junit_report(report=None):
     """Publish migration outcomes without paths, alert values or diagnostics."""
     name = "relay-comparison"
@@ -747,8 +767,11 @@ def main(argv=None):
     parser.add_argument("--suite-file", help="JSON manifest of named alert/expectation file pairs.")
     parser.add_argument("--case-files", nargs=2, metavar=("ALERT", "EXPECT"),
                         help="Run a single alert/expectation pair with suite reporting, without a manifest.")
-    parser.add_argument("--junit", action="store_true",
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--junit", action="store_true",
                         help="Emit a redacted JUnit XML report (suite or comparison).")
+    output.add_argument("--comparison-csv", action="store_true",
+                        help="Emit redacted migration comparison rows as CSV.")
     parser.add_argument("--diagnostics", action="store_true",
                         help="Include stable failure categories in suite JSON or redacted JUnit.")
     parser.add_argument("--inspect-alert-file", action="append",
@@ -763,6 +786,8 @@ def main(argv=None):
     parser.add_argument("--output-file", help="New UTF-8 file (capture or expectation draft mode).")
     args = parser.parse_args(argv)
     suite_mode = args.suite_file is not None or args.case_files is not None
+    if args.comparison_csv and not (args.compare_manifest or args.compare_alert_files):
+        parser.error("--comparison-csv requires --compare-manifest or --compare-alert-files")
     if args.diagnostics and not suite_mode:
         parser.error("--diagnostics requires --suite-file or --case-files")
     if args.case_files is not None:
@@ -855,12 +880,15 @@ def main(argv=None):
                         raise RehearsalError("Comparison requires both adapters in simulation mode.")
                     report = compare_manifest(client, key, root, entries)
                 report["transport"] = "local_http"
-            print(comparison_junit_report(report) if args.junit else json.dumps(report, indent=2, allow_nan=False))
+            if args.comparison_csv:
+                write_comparison_csv(report, sys.stdout)
+            else:
+                print(comparison_junit_report(report) if args.junit else json.dumps(report, indent=2, allow_nan=False))
             return {"matched": 0, "mismatched": 2, "needs_review": 1}[report["status"]]
         if args.compare_alert_files is not None:
             if args.in_process:
                 with _in_process_client() as (client, key):
-                    compare = compare_pair_summary if args.junit else compare_alerts
+                    compare = compare_pair_summary if (args.junit or args.comparison_csv) else compare_alerts
                     report = compare(client, key, args.compare_alert_files)
                 report["transport"] = "in_process"
             else:
@@ -871,7 +899,10 @@ def main(argv=None):
                         raise RehearsalError("Comparison requires both adapters in simulation mode.")
                     report = compare_pair_summary(client, key, args.compare_alert_files)
                 report["transport"] = "local_http"
-            print(comparison_junit_report(report) if args.junit else json.dumps(report, indent=2, allow_nan=False))
+            if args.comparison_csv:
+                write_comparison_csv(report, sys.stdout)
+            else:
+                print(comparison_junit_report(report) if args.junit else json.dumps(report, indent=2, allow_nan=False))
             return {"matched": 0, "mismatched": 2, "needs_review": 1}[report["status"]]
         if args.inspect_alert_file is not None:
             if not args.in_process:

@@ -1,5 +1,7 @@
 """Exercise custom regression suites through the disposable real HTTP server."""
 
+import csv
+import io
 import json
 import os
 import subprocess
@@ -219,6 +221,26 @@ class LocalRelaySmokeTests(unittest.TestCase):
             suite = ET.fromstring(result.stdout)
             self.assertEqual((suite.get("tests"), suite.get("failures"), suite.get("errors")),
                              ("4", "1", "2"))
+            for subset, code in ((entries[:1], 0), (entries[:2], 2), (entries, 1)):
+                with self.subTest(csv_exit=code):
+                    result = run(subset, "--comparison-csv")
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    rows = list(csv.DictReader(io.StringIO(result.stdout)))
+                    self.assertEqual([row["index"] for row in rows],
+                                     [str(index) for index in range(1, len(subset) + 1)])
+                    self.assertEqual(rows[0]["status"], "matched")
+                    if len(subset) >= 2:
+                        self.assertEqual((rows[1]["status"], rows[1]["mismatched_fields"]),
+                                         ("mismatched", "volume"))
+                    if code == 1:
+                        self.assertEqual((rows[2]["after_status"], rows[2]["after_reason"],
+                                          rows[2]["after_http_status"], rows[2]["after_issue_count"]),
+                                         ("rejected", "validation_rejected", "422", "1"))
+                        self.assertEqual((rows[3]["before_status"], rows[3]["after_reason"]),
+                                         ("", "invalid_fixture"))
+            result = run([], "--comparison-csv")
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
             result = run([], "--junit")
             self.assertEqual(result.returncode, 1, result.stderr)
             suite = ET.fromstring(result.stdout)

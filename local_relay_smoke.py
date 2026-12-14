@@ -16,7 +16,7 @@ import httpx
 import uvicorn
 
 from relay_rehearsal import (_MAX_SUITE_CASES, comparison_junit_report, junit_report,
-                             redacted_failure_diagnostic)
+                             redacted_failure_diagnostic, write_comparison_csv)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -219,11 +219,16 @@ def main(argv=None):
                       help="Compare two alerts over disposable HTTP without a manifest.")
     mode.add_argument("--inspect-alert-file", action="append",
                       help="Inspect raw alerts over disposable HTTP (redacted JSON; repeat for a batch).")
-    parser.add_argument("--junit", action="store_true",
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--junit", action="store_true",
                         help="Emit a redacted JUnit XML report instead of JSON.")
+    output.add_argument("--comparison-csv", action="store_true",
+                        help="Emit redacted migration comparison rows as CSV.")
     parser.add_argument("--diagnostics", action="store_true",
                         help="Include redacted failure details in regression suite JSON or JUnit.")
     args = parser.parse_args(argv)
+    if args.comparison_csv and not (args.compare_manifest or args.compare_alert_files):
+        parser.error("--comparison-csv requires --compare-manifest or --compare-alert-files")
     if args.preflight_only and (args.junit or args.diagnostics):
         parser.error("--preflight-only emits preflight JSON; it does not support --junit or --diagnostics")
     if args.diagnostics and (args.compare_manifest is not None or
@@ -243,7 +248,10 @@ def main(argv=None):
             print(json.dumps(report, indent=2))
             return 0 if report["status"] == "passed" else 1
         if args.compare_manifest is not None or args.compare_alert_files is not None:
-            print(comparison_junit_report(report) if args.junit else json.dumps(report, indent=2))
+            if args.comparison_csv:
+                write_comparison_csv(report, sys.stdout)
+            else:
+                print(comparison_junit_report(report) if args.junit else json.dumps(report, indent=2))
             return {"matched": 0, "mismatched": 2, "needs_review": 1}[report["status"]]
         print(smoke_junit(report, diagnostics=args.diagnostics) if args.junit else json.dumps(report, indent=2))
         return 0 if report["status"] == "passed" else 1

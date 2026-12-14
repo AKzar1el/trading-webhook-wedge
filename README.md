@@ -331,6 +331,26 @@ python relay_rehearsal.py --in-process --compare-manifest comparison.json --juni
 
 The JUnit report contains one numbered test case per pair: matched pairs pass, intent mismatches are failures, and rejected or unreadable pairs are errors. An invalid manifest produces one setup error. The same exit codes (0, 2, and 1) apply; the XML contains no alert values, fixture paths, request IDs, or raw diagnostics. Use the existing JSON report privately to investigate failures. The command remains in-process and does not execute trades or request quotes.
 
+For spreadsheet-based migration review, export the redacted comparison rows:
+
+```bash
+python relay_rehearsal.py --in-process --compare-manifest examples/relay/comparison.json --comparison-csv > migration.csv
+python local_relay_smoke.py --compare-manifest examples/relay/comparison.json --comparison-csv > migration-http.csv
+```
+
+The CSV includes one numbered row per pair, comparison status, changed field names,
+and the before/after review status, reason, HTTP status, issue count and known field
+names where available. Lists are separated by semicolons; an empty cell means no
+reported value (including a side not inspected because a fixture path was invalid).
+It omits raw alert values, fixture names and paths, request IDs and credentials.
+Exit codes remain 0 (matched), 2 (changed intent), and 1 (review needed or setup error).
+A setup error emits no CSV rows and reports a redacted diagnostic on stderr;
+check the exit code rather than treating an empty export as a successful review.
+The flag also supports `--compare-alert-files` and an explicit trusted loopback
+port with successful simulation preflight; it cannot be combined with `--junit`.
+The checked-in mixed example intentionally exits 1. This is an offline migration
+review aid, not evidence of execution readiness or permission to submit an order.
+
 To check the same migration over real loopback HTTP without configuring a key or starting a server, use the disposable smoke runner:
 
 ```bash
