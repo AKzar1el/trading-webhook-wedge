@@ -5,7 +5,11 @@ import unittest
 
 import httpx
 
-from relay_rehearsal import RehearsalError, _CASES, capture_simulation, inspect_alert, preflight, rehearse
+from collections import Counter
+
+from local_relay_smoke import summarize_suite
+from relay_rehearsal import (RehearsalError, RejectedAlert, RejectedBody, _CASES, capture_simulation,
+                             inspect_alert, preflight, rehearse, rehearse_suite)
 
 
 VALIDATION = b'{"status":"valid","engine":"mt5"}'
@@ -15,6 +19,60 @@ SIMULATION = (b'{"status":"simulated","platform":"MT5","details":{"mock":true,'
 
 
 class RelayResponseContractTests(unittest.TestCase):
+    def test_suite_diagnostics_classify_original_transport_failure(self):
+        cases = (
+            ("request_failed", "validate", _CASES[0], None, None, {}),
+            ("unexpected_http_status", "validate", _CASES[0], 403, b'private-value', {"http_status": 403}),
+            ("correlation_mismatch", "validate", _CASES[0], 200, VALIDATION, {}),
+            ("invalid_acknowledgement", "validate", _CASES[0], 200, b'private-value', {}),
+            ("validation_acknowledgement_mismatch", "validate", _CASES[0], 200, b'{"status":"private-value"}', {}),
+            ("simulation_acknowledgement_mismatch", "simulate", _CASES[0], 200, b'{"status":"private-value"}', {}),
+            ("intent_mismatch", "simulate", _CASES[0], 200,
+             SIMULATION.replace(b'"EURUSD"', b'"private-value"'), {"fields": ["symbol"]}),
+            ("validation_issue_mismatch", "validate", RejectedAlert(b'{}', Counter({(("body",), "json_invalid"): 1})),
+             422, b'{"detail":[{"loc":["private-value"],"msg":"private-value","type":"private-value"}]}', {}),
+            ("body_rejection_mismatch", "validate", RejectedBody(b'\xff', "invalid_utf8"),
+             400, b'{"detail":"private-value"}', {}),
+        )
+        for reason, stage, case, status, body, extra in cases:
+            with self.subTest(reason=reason):
+                def handler(request):
+                    headers = {"X-Wedge-Request-ID": request.headers["X-Wedge-Request-ID"]}
+                    if not request.url.path.endswith(stage):
+                        return httpx.Response(200, content=VALIDATION, headers=headers)
+                    if status is None:
+                        raise httpx.ConnectError("private-value", request=request)
+                    if reason == "correlation_mismatch":
+                        headers = {"X-Wedge-Request-ID": "private-value"}
+                    return httpx.Response(status, content=body, headers=headers)
+
+                with httpx.Client(base_url="http://127.0.0.1:8000",
+                                  transport=httpx.MockTransport(handler)) as client:
+                    report = rehearse_suite(client, "test-key", [("private-case", case)], diagnostics=True)
+                summary = summarize_suite(report, diagnostics=True)
+                self.assertEqual(summary["failure_details"], [
+                    {"index": 1, "reason": reason, "stage": stage, **extra},
+                ])
+                self.assertEqual((summary["suite_passed"], summary["suite_failed"]), (0, 1))
+                for private in ("private-value", "private-case", "test-key", "request_id"):
+                    self.assertNotIn(private, json.dumps(summary))
+
+    def test_summary_never_copies_unrecognized_diagnostic_metadata(self):
+        suite = {"status": "failed", "passed": 0, "failed": 2, "alerts": [
+            {"status": "failed", "error": "private-value", "failure_detail": {
+                "reason": "intent_mismatch", "stage": "private-stage",
+                "fields": ["private-value", "symbol", "symbol", {}], "other": "private-value",
+            }},
+            {"status": "failed", "failure_detail": {"reason": "private-value", "stage": "simulate"}},
+        ]}
+        summary = summarize_suite(suite, diagnostics=True)
+        self.assertEqual(summary["failure_details"], [
+            {"index": 1, "reason": "intent_mismatch", "stage": None, "fields": ["symbol"]},
+            {"index": 2, "reason": "rehearsal_failed", "stage": None},
+        ])
+        self.assertNotIn("private", json.dumps(summary))
+        self.assertNotIn("failure_details", summarize_suite(suite))
+
     def test_expectation_free_workflows_reject_invalid_simulated_intent(self):
         for payload, platform, intent in _CASES:
             valid = {**intent, "comment": "Simulation only."}

@@ -22,6 +22,11 @@ from json_limits import (decode_json_wire_text, exceeds_json_depth,
 class RehearsalError(RuntimeError):
     """A redacted, actionable failure in the relay rehearsal."""
 
+    def __init__(self, message, *, reason="rehearsal_failed", stage=None, http_status=None, fields=()):
+        super().__init__(message)
+        self.diagnostic = {"reason": reason, "stage": stage, "http_status": http_status,
+                           "fields": list(fields)}
+
 
 _TOKEN = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 _CASES = (
@@ -48,6 +53,32 @@ _BODY_ERRORS = {
     "json_depth": "Webhook JSON exceeds 64 nesting levels.",
     "integer_digits": "Webhook JSON exceeds the integer digit limit.",
 }
+
+_FAILURE_REASONS = (
+    "rehearsal_failed", "request_failed", "unexpected_http_status", "correlation_mismatch",
+    "invalid_acknowledgement", "body_rejection_mismatch", "validation_issue_mismatch",
+    "validation_acknowledgement_mismatch", "simulation_acknowledgement_mismatch", "intent_mismatch",
+)
+_INTENT_FIELDS = frozenset(field for _, _, details in _CASES for field in details)
+
+
+def redacted_failure_diagnostic(detail):
+    """Allow only fixed categories, stages, HTTP status and known schema field names."""
+    if not isinstance(detail, dict):
+        detail = {}
+    reason = detail.get("reason")
+    if reason not in _FAILURE_REASONS:
+        return {"reason": "rehearsal_failed", "stage": None}
+    stage = detail.get("stage")
+    result = {"reason": reason, "stage": stage if stage in ("validate", "simulate") else None}
+    status = detail.get("http_status")
+    if reason == "unexpected_http_status" and type(status) is int and 100 <= status <= 599:
+        result["http_status"] = status
+    fields = detail.get("fields")
+    if reason == "intent_mismatch" and isinstance(fields, list):
+        result["fields"] = sorted({field for field in fields
+                                   if type(field) is str and field in _INTENT_FIELDS})
+    return result
 
 
 @dataclass(frozen=True)
@@ -197,20 +228,26 @@ def _decode_response(content):
 
 def _post_result(client, path, payload, headers, engine, expected_statuses):
     stage = f"{engine} {path}"
+    endpoint = path.rsplit("/", 1)[-1]
     try:
         response = client.post(path, content=payload, headers=headers, follow_redirects=False)
     except (httpx.HTTPError, ValueError, UnicodeError):
-        raise RehearsalError(f"{stage}: request failed; check the local server and key.") from None
+        raise RehearsalError(f"{stage}: request failed; check the local server and key.",
+                             reason="request_failed", stage=endpoint) from None
     if response.status_code not in expected_statuses:
-        raise RehearsalError(f"{stage}: unexpected HTTP {response.status_code}.")
+        raise RehearsalError(f"{stage}: unexpected HTTP {response.status_code}.",
+                             reason="unexpected_http_status", stage=endpoint, http_status=response.status_code)
     if response.headers.get_list("X-Wedge-Request-ID") != [headers["X-Wedge-Request-ID"]]:
-        raise RehearsalError(f"{stage}: missing or mismatched correlation ID.")
+        raise RehearsalError(f"{stage}: missing or mismatched correlation ID.",
+                             reason="correlation_mismatch", stage=endpoint)
     try:
         body = _decode_response(response.content)
     except (ValueError, RecursionError):
-        raise RehearsalError(f"{stage}: invalid JSON acknowledgement.") from None
+        raise RehearsalError(f"{stage}: invalid JSON acknowledgement.",
+                             reason="invalid_acknowledgement", stage=endpoint) from None
     if not isinstance(body, dict):
-        raise RehearsalError(f"{stage}: expected a JSON object.")
+        raise RehearsalError(f"{stage}: expected a JSON object.",
+                             reason="invalid_acknowledgement", stage=endpoint)
     return response.status_code, body
 
 
@@ -352,15 +389,21 @@ def rehearse(client, key, cases=_CASES):
             for path in ("/webhook/validate", "/webhook/simulate"):
                 body = _post(client, path, case.payload, headers, "body rejection", expected_status=400)
                 if body != {"detail": _BODY_ERRORS[case.reason]}:
-                    raise RehearsalError(f"{path}: body rejection reason mismatch.")
+                    raise RehearsalError(f"{path}: body rejection reason mismatch.",
+                                         reason="body_rejection_mismatch", stage=path.rsplit("/", 1)[-1])
             results.append({"request_id": request_id, "status": "rejected", "http_status": 400,
                             "body_error": case.reason})
             continue
         if isinstance(case, RejectedAlert):
             for path in ("/webhook/validate", "/webhook/simulate"):
                 body = _post(client, path, case.payload, headers, "rejection", expected_status=422)
-                if set(body) != {"detail"} or _issue_keys(body["detail"], response=True) != case.issues:
-                    raise RehearsalError(f"{path}: validation issue mismatch.")
+                try:
+                    matched = set(body) == {"detail"} and _issue_keys(body["detail"], response=True) == case.issues
+                except RehearsalError:
+                    matched = False
+                if not matched:
+                    raise RehearsalError(f"{path}: validation issue mismatch.",
+                                         reason="validation_issue_mismatch", stage=path.rsplit("/", 1)[-1])
             results.append({"request_id": request_id, "status": "rejected", "http_status": 422,
                             "issue_count": sum(case.issues.values())})
             continue
@@ -370,14 +413,16 @@ def rehearse(client, key, cases=_CASES):
             payload = json.dumps(payload, allow_nan=False).encode("utf-8")
         validation = _post(client, "/webhook/validate", payload, headers, engine)
         if validation != {"status": "valid", "engine": engine}:
-            raise RehearsalError(f"{platform}: unexpected validation acknowledgement.")
+            raise RehearsalError(f"{platform}: unexpected validation acknowledgement.",
+                                 reason="validation_acknowledgement_mismatch", stage="validate")
         ack = _post(client, "/webhook/simulate", payload, headers, engine)
         _validate_simulation_acknowledgement(ack, platform, platform)
         details = ack.get("details")
         mismatched = [field for field, value in expected.items()
                       if type(details.get(field)) is not type(value) or details[field] != value]
         if mismatched:
-            raise RehearsalError(f"{platform}: simulated intent mismatch: {', '.join(mismatched)}.")
+            raise RehearsalError(f"{platform}: simulated intent mismatch: {', '.join(mismatched)}.",
+                                 reason="intent_mismatch", stage="simulate", fields=mismatched)
         results.append({"request_id": request_id, "status": "simulated", "platform": platform,
                         "details": dict(expected)})
     return results
@@ -391,7 +436,8 @@ def _validate_simulation_acknowledgement(body, label, expected_platform=None):
     platform = body.get("platform")
     if (platform not in ("MT5", "Solana") or
             (expected_platform is not None and platform != expected_platform)):
-        raise RehearsalError(f"{label}: unexpected simulation acknowledgement.")
+        raise RehearsalError(f"{label}: unexpected simulation acknowledgement.",
+                             reason="simulation_acknowledgement_mismatch", stage="simulate")
     try:
         raw = json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
         if platform == "MT5":
@@ -399,7 +445,8 @@ def _validate_simulation_acknowledgement(body, label, expected_platform=None):
         else:
             quote_report._simulation_context(raw)
     except (ValueError, RecursionError, OverflowError):
-        raise RehearsalError(f"{label}: unexpected simulation acknowledgement.") from None
+        raise RehearsalError(f"{label}: unexpected simulation acknowledgement.",
+                             reason="simulation_acknowledgement_mismatch", stage="simulate") from None
 
 
 def capture_simulation(client, key, payload):
@@ -611,7 +658,7 @@ def comparison_junit_report(report=None):
     return ET.tostring(root, encoding="unicode")
 
 
-def rehearse_suite(client, key, cases):
+def rehearse_suite(client, key, cases, *, diagnostics=False):
     """Return all named outcomes, even when an individual case fails."""
     if not key:
         raise RehearsalError("Set WEDGE_API_KEY to the local server's configured key.")
@@ -623,6 +670,8 @@ def rehearse_suite(client, key, cases):
         except RehearsalError as exc:
             failed += 1
             result = {"status": "failed", "error": str(exc)}
+            if diagnostics:
+                result["failure_detail"] = redacted_failure_diagnostic(exc.diagnostic)
         results.append({"case": name, **result})
     return {"status": "failed" if failed else "passed", "passed": len(results) - failed,
             "failed": failed, "alerts": results}
@@ -689,6 +738,8 @@ def main(argv=None):
                         help="Run a single alert/expectation pair with suite reporting, without a manifest.")
     parser.add_argument("--junit", action="store_true",
                         help="Emit a redacted JUnit XML report (suite or comparison).")
+    parser.add_argument("--diagnostics", action="store_true",
+                        help="Include stable failure categories in private suite JSON.")
     parser.add_argument("--inspect-alert-file", action="append",
                         help="Preview raw alerts (in-process, or explicit loopback port with --inspect-summary).")
     parser.add_argument("--inspect-summary", action="store_true",
@@ -701,6 +752,8 @@ def main(argv=None):
     parser.add_argument("--output-file", help="New UTF-8 file (capture or expectation draft mode).")
     args = parser.parse_args(argv)
     suite_mode = args.suite_file is not None or args.case_files is not None
+    if args.diagnostics and (not suite_mode or args.junit):
+        parser.error("--diagnostics requires --suite-file or --case-files without --junit")
     if args.case_files is not None:
         if args.preflight or any(value is not None for value in (
                 args.alert_file, args.expect_file, args.suite_file, args.inspect_alert_file,
@@ -861,14 +914,14 @@ def main(argv=None):
                  (load_custom_case(args.alert_file, args.expect_file),) if args.alert_file else _CASES)
         if args.in_process:
             with _in_process_client() as (client, key):
-                report = (rehearse_suite(client, key, cases) if suite_mode else
+                report = (rehearse_suite(client, key, cases, diagnostics=args.diagnostics) if suite_mode else
                           {"status": "passed", "alerts": rehearse(client, key, cases)})
             report["transport"] = "in_process"
         else:
             with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=5.0,
                               follow_redirects=False, trust_env=False) as client:
                 key = os.getenv("WEDGE_API_KEY", "")
-                report = (rehearse_suite(client, key, cases) if suite_mode else
+                report = (rehearse_suite(client, key, cases, diagnostics=args.diagnostics) if suite_mode else
                           {"status": "passed", "alerts": rehearse(client, key, cases)})
             if args.case_files is not None:
                 report["transport"] = "local_http"
