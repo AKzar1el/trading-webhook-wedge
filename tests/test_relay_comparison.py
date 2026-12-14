@@ -100,6 +100,51 @@ class RelayComparisonTests(unittest.TestCase):
             self.assertEqual(exc.exception.code, 2)
             client.assert_not_called()
 
+    def test_direct_pair_junit_is_redacted_and_preserves_outcomes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            before, after = root / "private-before.json", root / "private-after.json"
+            raw = b'{"engine":"mt5","symbol":"PRIVATE-SYMBOL","action":"buy","volume":1}'
+            before.write_bytes(raw)
+            for payload, expected, failures, errors in (
+                (raw, 0, "0", "0"), (raw.replace(b'"volume":1', b'"volume":2'), 2, "1", "0"),
+                (b'\xff', 1, "0", "1"),
+            ):
+                with self.subTest(expected=expected):
+                    after.write_bytes(payload)
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with redirect_stdout(stdout), redirect_stderr(stderr):
+                        code = main(["--in-process", "--compare-alert-files", str(before), str(after), "--junit"])
+                    self.assertEqual(code, expected)
+                    self.assertEqual(stderr.getvalue(), "")
+                    self.assertNotIn("private-", stdout.getvalue().lower())
+                    suite = ET.fromstring(stdout.getvalue())
+                    self.assertEqual((suite.get("tests"), suite.get("failures"), suite.get("errors")),
+                                     ("1", failures, errors))
+                    self.assertEqual(suite.find("testcase").get("name"), "pair-01")
+                    self.assertEqual((before.read_bytes(), after.read_bytes()), (raw, payload))
+
+    def test_direct_loopback_pair_requires_simulation_preflight(self):
+        requests = []
+
+        def handle(request):
+            requests.append((request.method, request.url.path))
+            body = {"/health": {"status": "online"}, "/ready": {"status": "ready"},
+                    "/capabilities": {"mt5": "simulated", "solana": "quote_only"}}[request.url.path]
+            return httpx.Response(200, json=body, headers={"Cache-Control": "no-store"})
+
+        client = httpx.Client(base_url="http://127.0.0.1:8000", transport=httpx.MockTransport(handle))
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch("relay_rehearsal.httpx.Client", return_value=client), \
+                patch.dict(os.environ, {"WEDGE_API_KEY": "synthetic-test-key"}), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            code = main(["--port", "8000", "--compare-alert-files", "unused-a", "unused-b"])
+        self.assertEqual(code, 1)
+        self.assertEqual(requests, [("GET", "/health"), ("GET", "/ready"), ("GET", "/capabilities")])
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("simulation", stderr.getvalue().lower())
+        self.assertNotIn("synthetic-test-key", stderr.getvalue())
+
     def test_comparison_manifest_retains_mixed_outcomes_without_values(self):
         valid = b'{"engine":"mt5","symbol":"PRIVATE-SYMBOL","action":"buy","volume":1}'
         changed = valid.replace(b'"volume":1', b'"volume":2')

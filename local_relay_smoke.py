@@ -87,7 +87,7 @@ def smoke_junit(summary):
     })
 
 
-def smoke(suite_file=None, *, comparison_file=None, inspection_files=None):
+def smoke(suite_file=None, *, comparison_file=None, comparison_paths=None, inspection_files=None):
     # A standalone process: never inherit the operator's key or execution settings.
     with patch.dict(os.environ, {
         "WEDGE_API_KEY": token_urlsafe(32),
@@ -151,6 +151,13 @@ def smoke(suite_file=None, *, comparison_file=None, inspection_files=None):
                         comparison=True,
                     )
                     summary["preflight"] = "passed"
+                elif comparison_paths is not None:
+                    summary = run_rehearsal(
+                        port, "--compare-alert-files",
+                        *(str(Path(path).absolute()) for path in comparison_paths),
+                        comparison=True,
+                    )
+                    summary["preflight"] = "passed"
                 else:
                     suite = run_rehearsal(
                         port, "--suite-file", str(Path(suite_file).absolute() if suite_file is not None
@@ -184,6 +191,8 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--suite-file", help="Custom relay suite manifest (default: built-in examples).")
     mode.add_argument("--compare-manifest", help="Compare before/after alerts over disposable HTTP.")
+    mode.add_argument("--compare-alert-files", nargs=2, metavar=("BEFORE", "AFTER"),
+                      help="Compare two alerts over disposable HTTP without a manifest.")
     mode.add_argument("--inspect-alert-file", action="append",
                       help="Inspect raw alerts over disposable HTTP (redacted JSON; repeat for a batch).")
     parser.add_argument("--junit", action="store_true",
@@ -196,11 +205,12 @@ def main(argv=None):
             parser.error("--inspect-alert-file does not support --junit; inspection has no independent expectations")
     try:
         report = smoke(args.suite_file, comparison_file=args.compare_manifest,
+                       comparison_paths=args.compare_alert_files,
                        inspection_files=args.inspect_alert_file)
         if args.inspect_alert_file is not None:
             print(json.dumps(report, indent=2))
             return 0 if report["status"] == "passed" else 1
-        if args.compare_manifest is not None:
+        if args.compare_manifest is not None or args.compare_alert_files is not None:
             print(comparison_junit_report(report) if args.junit else json.dumps(report, indent=2))
             return {"matched": 0, "mismatched": 2, "needs_review": 1}[report["status"]]
         print(smoke_junit(report) if args.junit else json.dumps(report, indent=2))
@@ -210,7 +220,8 @@ def main(argv=None):
         diagnostic = str(exc) if type(exc) is RuntimeError else type(exc).__name__
         print(f"Local relay smoke failed: {diagnostic}", file=sys.stderr)
         if args.junit:
-            print(comparison_junit_report() if args.compare_manifest is not None else junit_report())
+            print(comparison_junit_report() if (args.compare_manifest is not None or
+                                               args.compare_alert_files is not None) else junit_report())
         return 1
 
 

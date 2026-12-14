@@ -200,6 +200,58 @@ class LocalRelaySmokeTests(unittest.TestCase):
                 ],
             })
 
+    def test_disposable_http_direct_pair_without_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            before, after = root / "private-before.json", root / "private-after.json"
+            raw = b'{"engine":"mt5","symbol":"PRIVATE-SYMBOL","action":"buy","volume":12345}'
+            before.write_bytes(raw)
+            for payload, code, status, fields in (
+                (raw, 0, "matched", []),
+                (raw.replace(b"12345", b"12346"), 2, "mismatched", ["volume"]),
+                (b'\xff', 1, "needs_review", None),
+                (None, 1, "needs_review", None),
+            ):
+                with self.subTest(payload=payload):
+                    if payload is None:
+                        after.unlink()
+                    else:
+                        after.write_bytes(payload)
+                    original = {p.name: p.read_bytes() for p in root.iterdir()}
+                    args = [sys.executable, "-B", str(ROOT / "local_relay_smoke.py"),
+                            "--compare-alert-files", before.name, after.name]
+                    result = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=60,
+                                            check=False, env={**os.environ, "WEDGE_API_KEY": "synthetic-test-key",
+                                                "WEDGE_ENABLE_LIVE_MT5": "0", "WEDGE_ENABLE_SOLANA_QUOTES": "0",
+                                                "DISCORD_WEBHOOK_URL": "", "TELEGRAM_BOT_TOKEN": "",
+                                                "TELEGRAM_CHAT_ID": ""})
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    report = json.loads(result.stdout)
+                    self.assertEqual((report["status"], report["transport"], report["preflight"]),
+                                     (status, "local_http", "passed"))
+                    self.assertEqual(report["counts"], {key: int(key == status) for key in
+                                     ("matched", "mismatched", "needs_review")})
+                    pair = report["pairs"][0]
+                    self.assertEqual((pair["index"], pair["mismatched_fields"]), (1, fields))
+                    if code == 1:
+                        self.assertEqual(pair["review_sides"]["after"]["reason"],
+                                         "inspection_failed" if payload is None else "invalid_utf8")
+                    for private in ("private-", "12345", "12346", "synthetic-test-key", "request_id"):
+                        self.assertNotIn(private, (result.stdout + result.stderr).lower())
+                    self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, original)
+
+            result = subprocess.run([*args, "--junit"], cwd=root, capture_output=True, text=True,
+                                    timeout=60, check=False, env={**os.environ,
+                                        "WEDGE_ENABLE_LIVE_MT5": "0", "WEDGE_ENABLE_SOLANA_QUOTES": "0",
+                                        "WEDGE_API_KEY": "synthetic-test-key", "DISCORD_WEBHOOK_URL": "",
+                                        "TELEGRAM_BOT_TOKEN": "", "TELEGRAM_CHAT_ID": ""})
+            self.assertEqual(result.returncode, 1, result.stderr)
+            suite = ET.fromstring(result.stdout)
+            self.assertEqual((suite.get("tests"), suite.get("failures"), suite.get("errors")), ("1", "0", "1"))
+            self.assertIsNotNone(suite.find("testcase/error"))
+            self.assertNotIn("private-", result.stdout.lower())
+            self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, original)
+
     def test_builtin_suite_junit_reports_six_passed_cases(self):
         result = subprocess.run(
             [sys.executable, "-B", str(ROOT / "local_relay_smoke.py"), "--junit"],
