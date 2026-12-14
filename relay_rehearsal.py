@@ -444,6 +444,19 @@ def inspect_alert(client, key, payload):
             "details": {field: details[field] for field in template}}
 
 
+def draft_expectation(client, key, payload):
+    """Project current offline behavior into a private, reviewable fixture."""
+    report = inspect_alert(client, key, payload)
+    if report["status"] == "simulated":
+        return {"platform": report["platform"], "details": report["details"]}
+    if report["http_status"] == 422:
+        return {"issues": report["issues"]}
+    for reason, message in _BODY_ERRORS.items():
+        if report["error"] == message:
+            return {"body_error": reason}
+    raise RehearsalError("Cannot draft an expectation for an unknown body rejection.")
+
+
 def inspect_batch(client, key, alert_files):
     """Inspect each original file in argument order, retaining every outcome."""
     results = []
@@ -682,8 +695,16 @@ def main(argv=None):
                         help="Compare two raw alerts (in-process or explicit loopback port; HTTP output is redacted).")
     parser.add_argument("--compare-manifest", help="Compare before/after alert pairs (in-process or explicit loopback port).")
     parser.add_argument("--capture-alert-file", help="Archived raw alert to capture as a simulated acknowledgement.")
-    parser.add_argument("--output-file", help="New UTF-8 acknowledgement file (capture mode only).")
+    parser.add_argument("--draft-expectation-file", help="Raw alert to turn into a private expectation draft (in-process only).")
+    parser.add_argument("--output-file", help="New UTF-8 file (capture or expectation draft mode).")
     args = parser.parse_args(argv)
+    if args.draft_expectation_file is not None:
+        if not args.in_process or not args.output_file:
+            parser.error("--draft-expectation-file requires --in-process and --output-file")
+        if args.preflight or args.junit or any(value is not None for value in (
+                args.alert_file, args.expect_file, args.suite_file, args.inspect_alert_file,
+                args.compare_alert_files, args.compare_manifest, args.capture_alert_file)):
+            parser.error("--draft-expectation-file cannot be combined with other alert operations")
     if args.inspect_summary and args.inspect_alert_file is None:
         parser.error("--inspect-summary requires --inspect-alert-file")
     if args.check_auth and not args.preflight:
@@ -722,8 +743,8 @@ def main(argv=None):
             parser.error("--capture-alert-file requires --in-process and --output-file")
         if args.alert_file or args.expect_file or args.suite_file:
             parser.error("--capture-alert-file cannot be combined with rehearsal fixtures")
-    elif args.output_file:
-        parser.error("--output-file requires --capture-alert-file")
+    elif args.output_file and args.draft_expectation_file is None:
+        parser.error("--output-file requires --capture-alert-file or --draft-expectation-file")
     if args.in_process and args.port is not None:
         parser.error("--in-process cannot be combined with --port")
     port = args.port if args.port is not None else 8000
@@ -802,6 +823,19 @@ def main(argv=None):
                 report["transport"] = "in_process"
             print(json.dumps(report, indent=2, allow_nan=False))
             return 0 if report["status"] in ("simulated", "passed") else 1
+        if args.draft_expectation_file is not None:
+            payload = _read_fixture(args.draft_expectation_file, "Alert")
+            with _in_process_client() as (client, key):
+                draft = draft_expectation(client, key, payload)
+            try:
+                encoded = (json.dumps(draft, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+                if len(encoded) > _MAX_FIXTURE_BYTES:
+                    raise RehearsalError("Draft exceeds the expectation fixture size limit.")
+                with Path(args.output_file).open("xb") as file:
+                    file.write(encoded)
+            except (OSError, ValueError):
+                raise RehearsalError("Cannot create new expectation draft file.") from None
+            return 0
         if args.capture_alert_file:
             payload = _read_fixture(args.capture_alert_file, "Alert")
             with _in_process_client() as (client, key):
