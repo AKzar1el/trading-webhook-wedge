@@ -327,22 +327,26 @@ def _write_review_csv(report, stream):
         writer.writerow(row)
 
 
-def _review_junit(report=None):
+def _review_junit(report=None, *, manifest=True):
     """Publish strict review outcomes using only redacted positions and reason codes."""
     name = "archive-review"
     if report is None:
         root = ET.Element("testsuite", name=name, tests="1", failures="0", errors="1")
         case = ET.SubElement(root, "testcase", classname=name, name="archive-setup")
-        ET.SubElement(case, "error", message="Archive manifest could not run.")
+        ET.SubElement(case, "error", message=("Archive manifest could not run." if manifest else
+                                               "Archive review could not run."))
     else:
-        summary = _review_summary(report, manifest=True)
-        reasons = {item["index"]: item["reasons"] for item in summary["review_queue"]}
-        root = ET.Element("testsuite", name=name, tests=str(len(summary["cases"])))
+        if manifest:
+            cases = report["cases"]
+        else:
+            status = ("missing_acknowledgement" if report["status"] == "missing_acknowledgement"
+                      else report["context_comparison"]["status"])
+            cases = [{"status": status, "report": report}]
+        root = ET.Element("testsuite", name=name, tests=str(len(cases)))
         failures = errors = 0
-        for item in summary["cases"]:
-            index = item["index"]
+        for index, item in enumerate(cases, 1):
             case = ET.SubElement(root, "testcase", classname=name, name=f"case-{index:02d}")
-            review_reasons = reasons.get(index, [])
+            review_reasons = _case_review_reasons(item)
             if item["status"] == "invalid":
                 errors += 1
                 ET.SubElement(case, "error", message="; ".join(review_reasons))
@@ -454,14 +458,12 @@ def main(argv=None):
     formats.add_argument("--review-csv", action="store_true",
                          help="Export redacted manifest cases as spreadsheet-ready CSV.")
     formats.add_argument("--review-junit", action="store_true",
-                         help="Export strict, redacted manifest review as JUnit XML.")
+                         help="Export strict, redacted archive review as JUnit XML.")
     args = parser.parse_args(argv)
     if args.require_correlation and args.manifest is None:
         parser.error("--require-correlation requires --manifest")
     if args.review_csv and args.manifest is None:
         parser.error("--review-csv requires --manifest")
-    if args.review_junit and args.manifest is None:
-        parser.error("--review-junit requires --manifest")
     if args.missing_ack_alert is not None:
         if args.detect_validation_drift:
             parser.error("--detect-validation-drift requires saved acknowledgement evidence")
@@ -471,8 +473,13 @@ def main(argv=None):
             report = report_missing_acknowledgement(args.missing_ack_alert, redacted=args.review_summary)
         except (OSError, ValueError, RehearsalError) as exc:
             print(f"Archive report failed: {_error_message(exc)}", file=sys.stderr)
+            if args.review_junit:
+                print(_review_junit(manifest=False))
             return 1
-        print(json.dumps(report, indent=2, allow_nan=False))
+        if args.review_junit:
+            print(_review_junit(report, manifest=False))
+        else:
+            print(json.dumps(report, indent=2, allow_nan=False))
         return 3
     if args.manifest is not None:
         if args.ack_file is not None or args.alert_file is not None:
@@ -493,12 +500,12 @@ def main(argv=None):
     except (OSError, ValueError, RehearsalError) as exc:
         print(f"Archive report failed: {_error_message(exc)}", file=sys.stderr)
         if args.review_junit:
-            print(_review_junit())
+            print(_review_junit(manifest=args.manifest is not None))
         return 1
     if args.review_csv:
         _write_review_csv(report, sys.stdout)
     elif args.review_junit:
-        print(_review_junit(report))
+        print(_review_junit(report, manifest=args.manifest is not None))
     else:
         if args.review_summary:
             report = _review_summary(report, args.manifest is not None)
