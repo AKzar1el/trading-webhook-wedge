@@ -162,6 +162,14 @@ python local_relay_smoke.py
 
 This starts a disposable Uvicorn server on an OS-assigned loopback port, runs the actual rehearsal CLI preflight (including all 12 authentication and 14 framing rejection checks) and all six checked-in example cases over HTTP, and shuts the server down. It uses a fresh temporary key and disables live execution, quotes, notifications and outbound HTTP from the server. No existing server or configured key is required. Exit 0 confirms the preflight and all six cases passed; exit 1 indicates a failed smoke check. CI runs this separately from the mocked/ASGI unit tests on Linux and Windows. It verifies the local HTTP path, not production relay routing or broker connectivity.
 
+To isolate the local HTTP readiness and ingress contract before preparing any alert fixtures, run:
+
+```bash
+python local_relay_smoke.py --preflight-only
+```
+
+This uses the same disposable server, simulation-mode checks, 12 authentication rejection checks and 14 framing rejection checks, then stops without loading or sending an alert fixture. The rejection probes use deliberately invalid UTF-8 rather than valid alerts. The JSON report includes readiness, capabilities and both rejection-check counts; exit 0 means all checks passed, and exit 1 means setup or preflight failed. It does not check normalized alert intent, broker connectivity or production routing. This mode is mutually exclusive with fixture modes and emits JSON only.
+
 To rehearse your own [relay regression suite](#run-a-reusable-relay-regression-suite) over the same disposable HTTP transport, without starting a server or configuring a key:
 
 ```bash
