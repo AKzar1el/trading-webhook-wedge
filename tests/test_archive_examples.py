@@ -89,12 +89,67 @@ class ArchiveExamplesTests(unittest.TestCase):
             async_http.assert_not_called()
         self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
 
-    def test_junit_archive_review_requires_manifest_and_exclusive_format(self):
+    def test_junit_archive_review_single_record(self):
+        root = Path(__file__).resolve().parents[1] / "examples" / "archive"
+        before = {p.name: p.read_bytes() for p in root.iterdir()}
+        def pair(ack, alert):
+            return [str(root / ack), str(root / alert)]
+
+        cases = (
+            (pair("mt5-simulated.json", "mt5-alert.json"), 0, None, None),
+            (pair("solana-quote.json", "solana-alert.json"), 0, None, None),
+            (pair("mt5-rejected-ack.json", "mt5-rejected-alert.json"), 0, None, None),
+            (pair("mt5-unknown.json", "mt5-alert.json"), 3, "failure", "mt5_reconciliation_required"),
+            (pair("mt5-simulated.json", "mt5-changed-alert.json"), 2, "failure", "intent_mismatch"),
+            (pair("mt5-simulated.json", "mt5-rejected-alert.json") + ["--detect-validation-drift"],
+             2, "failure", "validation_mismatch"),
+            (["--missing-ack-alert", str(root / "mt5-alert.json")], 3, "failure", "missing_acknowledgement"),
+            (["--missing-ack-alert", str(root / "mt5-rejected-alert.json")], 3, "failure", "missing_acknowledgement"),
+            (pair("private-missing.json", "mt5-alert.json"), 1, "error", "Archive review could not run."),
+            (["--missing-ack-alert", str(root / "private-missing.json")], 1, "error", "Archive review could not run."),
+        )
+        with patch.object(webhook, "execute_mt5_order") as mt5, \
+                patch.object(webhook, "execute_solana_swap", new_callable=AsyncMock) as solana, \
+                patch.object(httpx.HTTPTransport, "handle_request",
+                             side_effect=AssertionError("network prohibited")) as sync_http, \
+                patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                             side_effect=AssertionError("network prohibited")) as async_http:
+            for args, code, tag, message in cases:
+                with self.subTest(args=args):
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with redirect_stdout(stdout), redirect_stderr(stderr):
+                        actual = main([*args, "--review-junit"])
+                    self.assertEqual(actual, code)
+                    xml = stdout.getvalue()
+                    suite = ET.fromstring(xml)
+                    self.assertEqual(suite.attrib, {
+                        "name": "archive-review", "tests": "1",
+                        "failures": str(int(tag == "failure")), "errors": str(int(tag == "error")),
+                    })
+                    case, = suite.findall("testcase")
+                    self.assertEqual(case.attrib, {"classname": "archive-review",
+                                                  "name": "archive-setup" if tag == "error" else "case-01"})
+                    if tag is None:
+                        self.assertEqual(len(case), 0)
+                    else:
+                        self.assertEqual(len(case), 1)
+                        self.assertEqual(case[0].tag, tag)
+                        self.assertEqual(case[0].attrib, {"message": message})
+                    for private in ("EURUSD", "9223372036854775807", "Synthetic example", "private-missing", str(root)):
+                        self.assertNotIn(private, xml)
+                        self.assertNotIn(private, stderr.getvalue())
+            mt5.assert_not_called()
+            solana.assert_not_awaited()
+            sync_http.assert_not_called()
+            async_http.assert_not_called()
+        self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
+
+    def test_junit_archive_review_requires_input_and_exclusive_format(self):
         root = Path(__file__).resolve().parents[1] / "examples" / "archive"
         for args in (
             ["--review-junit"],
-            [str(root / "mt5-simulated.json"), str(root / "mt5-alert.json"), "--review-junit"],
-            ["--missing-ack-alert", str(root / "mt5-alert.json"), "--review-junit"],
+            [str(root / "mt5-simulated.json"), "--review-junit"],
+            ["--missing-ack-alert", str(root / "mt5-alert.json"), "--review-junit", "--manifest", str(root / "clean.json")],
             ["--manifest", str(root / "clean.json"), "--review-junit", "--review-csv"],
             ["--manifest", str(root / "clean.json"), "--review-junit", "--review-summary"],
         ):
