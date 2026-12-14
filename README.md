@@ -185,8 +185,8 @@ intent mismatches list only known normalized field names. An empty list means no
 case failed. Unknown failures use `rehearsal_failed`. No fixture values, paths,
 request IDs, keys or raw diagnostics are copied into this report. Expected rejections
 remain passes and exit codes are unchanged. Invalid fixture or preflight setup still
-fails without a case report. This flag is for JSON regression reports, not JUnit,
-inspection or migration comparisons. For private suite JSON from an existing local
+fails without a case report. This flag is for regression reports, not inspection
+or migration comparisons. For private suite JSON from an existing local
 server or an in-process run, `relay_rehearsal.py --suite-file ... --diagnostics`
 adds the same structured metadata to failed cases but retains the private fixture
 results; do not share that full report.
@@ -198,6 +198,19 @@ python local_relay_smoke.py --suite-file fixtures/suite.json --junit > relay-res
 ```
 
 Omit `--suite-file` to report the six built-in cases. The XML uses numbered case positions in manifest order, includes failures for mismatched expectations and a setup error if the smoke check cannot run, and omits fixture names, request IDs, alert values and credentials. Exit codes and offline safety guards are unchanged. Rerun without `--junit` for the JSON summary; use the private in-process rehearsal for case diagnostics. Keep any CI diagnostic logs private.
+
+For actionable failure messages directly in your CI test viewer, combine the two flags:
+
+```bash
+python local_relay_smoke.py --suite-file fixtures/suite.json --junit --diagnostics > relay-results.xml
+python relay_rehearsal.py --in-process --suite-file fixtures/suite.json --junit --diagnostics > relay-results.xml
+```
+
+Each failed case then has a stable JUnit failure `type` and a redacted `message`
+(for example `intent_mismatch; stage=simulate; fields=volume`). Only known field
+names, categories, stages and applicable HTTP status codes are included. Expected
+rejections still pass; setup errors and plain `--junit` output are unchanged.
+The flags also work with `--case-files`. No additional requests are sent.
 
 With the server running on `127.0.0.1` and the same `WEDGE_API_KEY` set in a second shell, run:
 

@@ -677,7 +677,7 @@ def rehearse_suite(client, key, cases, *, diagnostics=False):
             "failed": failed, "alerts": results}
 
 
-def junit_report(report=None):
+def junit_report(report=None, *, diagnostics=False):
     """Render suite outcomes without fixture names, request IDs or alert values."""
     if report is None:
         root = ET.Element("testsuite", name="relay-rehearsal", tests="1", failures="0", errors="1")
@@ -691,8 +691,19 @@ def junit_report(report=None):
             case = ET.SubElement(root, "testcase", classname="relay-rehearsal",
                                  name=f"case-{index:02d}")
             if result["status"] == "failed":
-                ET.SubElement(case, "failure",
-                              message="Relay expectation did not match; inspect the private JSON report.")
+                if diagnostics:
+                    detail = redacted_failure_diagnostic(result.get("failure_detail"))
+                    parts = [detail["reason"]]
+                    if detail["stage"] is not None:
+                        parts.append(f"stage={detail['stage']}")
+                    if "http_status" in detail:
+                        parts.append(f"http_status={detail['http_status']}")
+                    if detail.get("fields"):
+                        parts.append("fields=" + ",".join(detail["fields"]))
+                    ET.SubElement(case, "failure", type=detail["reason"], message="; ".join(parts))
+                else:
+                    ET.SubElement(case, "failure",
+                                  message="Relay expectation did not match; inspect the private JSON report.")
     return ET.tostring(root, encoding="unicode")
 
 
@@ -739,7 +750,7 @@ def main(argv=None):
     parser.add_argument("--junit", action="store_true",
                         help="Emit a redacted JUnit XML report (suite or comparison).")
     parser.add_argument("--diagnostics", action="store_true",
-                        help="Include stable failure categories in private suite JSON.")
+                        help="Include stable failure categories in suite JSON or redacted JUnit.")
     parser.add_argument("--inspect-alert-file", action="append",
                         help="Preview raw alerts (in-process, or explicit loopback port with --inspect-summary).")
     parser.add_argument("--inspect-summary", action="store_true",
@@ -752,8 +763,8 @@ def main(argv=None):
     parser.add_argument("--output-file", help="New UTF-8 file (capture or expectation draft mode).")
     args = parser.parse_args(argv)
     suite_mode = args.suite_file is not None or args.case_files is not None
-    if args.diagnostics and (not suite_mode or args.junit):
-        parser.error("--diagnostics requires --suite-file or --case-files without --junit")
+    if args.diagnostics and not suite_mode:
+        parser.error("--diagnostics requires --suite-file or --case-files")
     if args.case_files is not None:
         if args.preflight or any(value is not None for value in (
                 args.alert_file, args.expect_file, args.suite_file, args.inspect_alert_file,
@@ -932,7 +943,7 @@ def main(argv=None):
         else:
             print(f"Rehearsal failed: {exc}", file=sys.stderr)
         return 1
-    print(junit_report(report) if args.junit else json.dumps(report, indent=2))
+    print(junit_report(report, diagnostics=args.diagnostics) if args.junit else json.dumps(report, indent=2))
     return 0 if report["status"] == "passed" else 1
 
 

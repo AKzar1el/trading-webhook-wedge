@@ -83,15 +83,17 @@ def summarize_suite(suite, *, diagnostics=False):
     return summary
 
 
-def smoke_junit(summary):
+def smoke_junit(summary, *, diagnostics=False):
     """Use the shared redacted JUnit format for verified loopback cases."""
     failed = set(summary.get("failed_cases", ()))
     total = summary["suite_passed"] + summary["suite_failed"]
+    details = {detail["index"]: detail for detail in summary.get("failure_details", ())}
     return junit_report({
         "failed": summary["suite_failed"],
-        "alerts": [{"status": "failed" if index in failed else "passed"}
+        "alerts": [{"status": "failed" if index in failed else "passed",
+                    "failure_detail": details.get(index)}
                    for index in range(1, total + 1)],
-    })
+    }, diagnostics=diagnostics)
 
 
 def smoke(suite_file=None, *, comparison_file=None, comparison_paths=None, inspection_files=None,
@@ -216,11 +218,11 @@ def main(argv=None):
     parser.add_argument("--junit", action="store_true",
                         help="Emit a redacted JUnit XML report instead of JSON.")
     parser.add_argument("--diagnostics", action="store_true",
-                        help="Include redacted failure details in regression suite JSON.")
+                        help="Include redacted failure details in regression suite JSON or JUnit.")
     args = parser.parse_args(argv)
-    if args.diagnostics and (args.junit or args.compare_manifest is not None or
+    if args.diagnostics and (args.compare_manifest is not None or
                              args.compare_alert_files is not None or args.inspect_alert_file is not None):
-        parser.error("--diagnostics is for regression suite JSON only")
+        parser.error("--diagnostics is for regression suites only")
     if args.inspect_alert_file is not None:
         if len(args.inspect_alert_file) > _MAX_SUITE_CASES:
             parser.error(f"--inspect-alert-file accepts at most {_MAX_SUITE_CASES} files")
@@ -237,7 +239,7 @@ def main(argv=None):
         if args.compare_manifest is not None or args.compare_alert_files is not None:
             print(comparison_junit_report(report) if args.junit else json.dumps(report, indent=2))
             return {"matched": 0, "mismatched": 2, "needs_review": 1}[report["status"]]
-        print(smoke_junit(report) if args.junit else json.dumps(report, indent=2))
+        print(smoke_junit(report, diagnostics=args.diagnostics) if args.junit else json.dumps(report, indent=2))
         return 0 if report["status"] == "passed" else 1
     except (RuntimeError, AssertionError, OSError, ValueError, subprocess.SubprocessError) as exc:
         # Diagnostics contain no alert contents or configured credentials.
