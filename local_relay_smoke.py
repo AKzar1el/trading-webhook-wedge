@@ -87,7 +87,8 @@ def smoke_junit(summary):
     })
 
 
-def smoke(suite_file=None, *, comparison_file=None, comparison_paths=None, inspection_files=None):
+def smoke(suite_file=None, *, comparison_file=None, comparison_paths=None, inspection_files=None,
+          case_files=None):
     # A standalone process: never inherit the operator's key or execution settings.
     with patch.dict(os.environ, {
         "WEDGE_API_KEY": token_urlsafe(32),
@@ -159,13 +160,19 @@ def smoke(suite_file=None, *, comparison_file=None, comparison_paths=None, inspe
                     )
                     summary["preflight"] = "passed"
                 else:
+                    suite_args = (["--case-files", *(str(Path(path).absolute()) for path in case_files)]
+                                  if case_files is not None else
+                                  ["--suite-file", str(Path(suite_file).absolute() if suite_file is not None
+                                                       else ROOT / "examples/relay/suite.json")])
                     suite = run_rehearsal(
-                        port, "--suite-file", str(Path(suite_file).absolute() if suite_file is not None
-                                                  else ROOT / "examples/relay/suite.json"),
-                        allow_suite_failure=suite_file is not None,
+                        port, *suite_args, allow_suite_failure=suite_file is not None or case_files is not None,
                     )
                     summary = summarize_suite(suite)
-                    if suite_file is None:
+                    if case_files is not None:
+                        if (suite.get("transport") != "local_http" or
+                                summary["suite_passed"] + summary["suite_failed"] != 1):
+                            raise RuntimeError("Unexpected single-case relay result.")
+                    elif suite_file is None:
                         if (summary["suite_passed"], summary["suite_failed"]) != (6, 0):
                             raise RuntimeError("Local example suite did not pass all six cases.")
                         if sorted(case["status"] for case in suite["alerts"]) != (
@@ -190,6 +197,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--suite-file", help="Custom relay suite manifest (default: built-in examples).")
+    mode.add_argument("--case-files", nargs=2, metavar=("ALERT", "EXPECT"),
+                      help="Rehearse one alert/expectation pair over disposable HTTP without a manifest.")
     mode.add_argument("--compare-manifest", help="Compare before/after alerts over disposable HTTP.")
     mode.add_argument("--compare-alert-files", nargs=2, metavar=("BEFORE", "AFTER"),
                       help="Compare two alerts over disposable HTTP without a manifest.")
@@ -206,7 +215,7 @@ def main(argv=None):
     try:
         report = smoke(args.suite_file, comparison_file=args.compare_manifest,
                        comparison_paths=args.compare_alert_files,
-                       inspection_files=args.inspect_alert_file)
+                       inspection_files=args.inspect_alert_file, case_files=args.case_files)
         if args.inspect_alert_file is not None:
             print(json.dumps(report, indent=2))
             return 0 if report["status"] == "passed" else 1

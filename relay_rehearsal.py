@@ -685,6 +685,8 @@ def main(argv=None):
     parser.add_argument("--alert-file", help="Raw JSON alert to validate and simulate.")
     parser.add_argument("--expect-file", help="JSON expected normalized intent or HTTP 422 issues.")
     parser.add_argument("--suite-file", help="JSON manifest of named alert/expectation file pairs.")
+    parser.add_argument("--case-files", nargs=2, metavar=("ALERT", "EXPECT"),
+                        help="Run a single alert/expectation pair with suite reporting, without a manifest.")
     parser.add_argument("--junit", action="store_true",
                         help="Emit a redacted JUnit XML report (suite or comparison).")
     parser.add_argument("--inspect-alert-file", action="append",
@@ -698,6 +700,13 @@ def main(argv=None):
     parser.add_argument("--draft-expectation-file", help="Raw alert to turn into a private expectation draft (in-process only).")
     parser.add_argument("--output-file", help="New UTF-8 file (capture or expectation draft mode).")
     args = parser.parse_args(argv)
+    suite_mode = args.suite_file is not None or args.case_files is not None
+    if args.case_files is not None:
+        if args.preflight or any(value is not None for value in (
+                args.alert_file, args.expect_file, args.suite_file, args.inspect_alert_file,
+                args.compare_alert_files, args.compare_manifest, args.capture_alert_file,
+                args.draft_expectation_file, args.output_file)):
+            parser.error("--case-files cannot be combined with other alert operations")
     if args.draft_expectation_file is not None:
         if not args.in_process or not args.output_file:
             parser.error("--draft-expectation-file requires --in-process and --output-file")
@@ -711,8 +720,8 @@ def main(argv=None):
         parser.error("--check-auth requires --preflight")
     if args.check_framing and not args.preflight:
         parser.error("--check-framing requires --preflight")
-    if args.junit and not (args.suite_file or args.compare_manifest or args.compare_alert_files):
-        parser.error("--junit requires --suite-file, --compare-manifest or --compare-alert-files")
+    if args.junit and not (suite_mode or args.compare_manifest or args.compare_alert_files):
+        parser.error("--junit requires --suite-file, --case-files, --compare-manifest or --compare-alert-files")
     if args.preflight and any(value is not None for value in (
             args.alert_file, args.expect_file, args.suite_file, args.capture_alert_file,
             args.inspect_alert_file, args.compare_alert_files, args.output_file)):
@@ -847,19 +856,22 @@ def main(argv=None):
             except (OSError, ValueError):
                 raise RehearsalError("Cannot create new acknowledgement file.") from None
             return 0
-        cases = (load_suite(args.suite_file) if args.suite_file else
+        cases = ([("single-case", load_custom_case(*args.case_files))] if args.case_files is not None else
+                 load_suite(args.suite_file) if args.suite_file is not None else
                  (load_custom_case(args.alert_file, args.expect_file),) if args.alert_file else _CASES)
         if args.in_process:
             with _in_process_client() as (client, key):
-                report = (rehearse_suite(client, key, cases) if args.suite_file else
+                report = (rehearse_suite(client, key, cases) if suite_mode else
                           {"status": "passed", "alerts": rehearse(client, key, cases)})
             report["transport"] = "in_process"
         else:
             with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=5.0,
                               follow_redirects=False, trust_env=False) as client:
                 key = os.getenv("WEDGE_API_KEY", "")
-                report = (rehearse_suite(client, key, cases) if args.suite_file else
+                report = (rehearse_suite(client, key, cases) if suite_mode else
                           {"status": "passed", "alerts": rehearse(client, key, cases)})
+            if args.case_files is not None:
+                report["transport"] = "local_http"
     except RehearsalError as exc:
         if args.junit:
             print(comparison_junit_report() if (args.compare_manifest is not None or
