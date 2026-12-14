@@ -441,12 +441,11 @@ def _load_archive_manifest(manifest_file):
     return path, entries
 
 
-def draft_suite_from_archive(manifest_file, output_dir):
-    """Build a private, independently reviewable suite from saved evidence only."""
+def archive_regression_inputs(manifest_file):
+    """Load every original alert and saved expectation before any rehearsal or output."""
     path, entries = _load_archive_manifest(manifest_file)
     peers = _correlation_peers(entries)
-    fixtures, suite = [], []
-    # Validate all inputs before creating any output. Never silently omit a case.
+    cases = []
     for index, entry in enumerate(entries, 1):
         correlation = entry.get("correlation")
         if entry["ack"] is None:
@@ -459,6 +458,14 @@ def draft_suite_from_archive(manifest_file, output_dir):
         except RehearsalError as exc:
             raise RehearsalError(f"Manifest case {index}: {exc}") from None
         name = f"case-{index:02d}"
+        cases.append((name, alert, expected))
+    return cases
+
+
+def draft_suite_from_archive(manifest_file, output_dir):
+    """Build a private, independently reviewable suite from saved evidence only."""
+    fixtures, suite = [], []
+    for name, alert, expected in archive_regression_inputs(manifest_file):
         alert_name, expect_name = f"{name}.alert.json", f"{name}.expected.json"
         fixtures.extend(((alert_name, alert), (expect_name, expected)))
         suite.append({"name": name, "alert": alert_name, "expect": expect_name})

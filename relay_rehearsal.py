@@ -132,8 +132,12 @@ def _unique_object(pairs):
 def load_custom_case(alert_file, expect_file):
     """Keep original alert bytes and validate expected intent or rejection."""
     payload = _read_fixture(alert_file, "Alert")
+    return _case_from_bytes(payload, _read_fixture(expect_file, "Expectation"))
+
+
+def _case_from_bytes(payload, expected_raw):
     try:
-        expected = json.loads(decode_json_wire_text(_read_fixture(expect_file, "Expectation")),
+        expected = json.loads(decode_json_wire_text(expected_raw),
                               object_pairs_hook=_unique_object)
     except (ValueError, RecursionError):
         raise RehearsalError("Expectation file must contain unambiguous UTF-8 JSON.") from None
@@ -162,6 +166,24 @@ def load_custom_case(alert_file, expect_file):
                 or (field == "mock" and value is not True)):
             raise RehearsalError(f"Expectation has an invalid {field} field.")
     return payload, platform, details
+
+
+def load_archive_suite(manifest_file):
+    """Derive cases from saved evidence in memory, not from current responses."""
+    # Import lazily because the archive reader uses the rehearsal validators.
+    import archive_report
+
+    try:
+        inputs = archive_report.archive_regression_inputs(manifest_file)
+    except archive_report.RehearsalError as exc:
+        raise RehearsalError(str(exc)) from None
+    cases = []
+    for name, payload, expected in inputs:
+        try:
+            cases.append((name, _case_from_bytes(payload, expected)))
+        except RehearsalError as exc:
+            raise RehearsalError(f"Manifest {name}: {exc}") from None
+    return cases
 
 
 def _suite_fixture(root, value):
@@ -765,6 +787,7 @@ def main(argv=None):
     parser.add_argument("--alert-file", help="Raw JSON alert to validate and simulate.")
     parser.add_argument("--expect-file", help="JSON expected normalized intent or HTTP 422 issues.")
     parser.add_argument("--suite-file", help="JSON manifest of named alert/expectation file pairs.")
+    parser.add_argument("--archive-manifest", help="Rehearse original alerts against saved simulation or rejection evidence without drafting files.")
     parser.add_argument("--case-files", nargs=2, metavar=("ALERT", "EXPECT"),
                         help="Run a single alert/expectation pair with suite reporting, without a manifest.")
     output = parser.add_mutually_exclusive_group()
@@ -785,11 +808,19 @@ def main(argv=None):
     parser.add_argument("--draft-expectation-file", help="Raw alert to turn into a private expectation draft (in-process only).")
     parser.add_argument("--output-file", help="New UTF-8 file (capture or expectation draft mode).")
     args = parser.parse_args(argv)
-    suite_mode = args.suite_file is not None or args.case_files is not None
+    suite_mode = any(value is not None for value in (args.suite_file, args.case_files, args.archive_manifest))
+    if args.archive_manifest is not None:
+        if not args.in_process and args.port is None:
+            parser.error("--archive-manifest requires --in-process or an explicit loopback --port")
+        if args.preflight or any(value is not None for value in (
+                args.alert_file, args.expect_file, args.suite_file, args.case_files,
+                args.inspect_alert_file, args.compare_alert_files, args.compare_manifest,
+                args.capture_alert_file, args.draft_expectation_file, args.output_file)):
+            parser.error("--archive-manifest cannot be combined with other alert operations")
     if args.comparison_csv and not (args.compare_manifest or args.compare_alert_files):
         parser.error("--comparison-csv requires --compare-manifest or --compare-alert-files")
     if args.diagnostics and not suite_mode:
-        parser.error("--diagnostics requires --suite-file or --case-files")
+        parser.error("--diagnostics requires --suite-file, --case-files or --archive-manifest")
     if args.case_files is not None:
         if args.preflight or any(value is not None for value in (
                 args.alert_file, args.expect_file, args.suite_file, args.inspect_alert_file,
@@ -810,7 +841,7 @@ def main(argv=None):
     if args.check_framing and not args.preflight:
         parser.error("--check-framing requires --preflight")
     if args.junit and not (suite_mode or args.compare_manifest or args.compare_alert_files):
-        parser.error("--junit requires --suite-file, --case-files, --compare-manifest or --compare-alert-files")
+        parser.error("--junit requires --suite-file, --case-files, --archive-manifest, --compare-manifest or --compare-alert-files")
     if args.preflight and any(value is not None for value in (
             args.alert_file, args.expect_file, args.suite_file, args.capture_alert_file,
             args.inspect_alert_file, args.compare_alert_files, args.output_file)):
@@ -951,7 +982,8 @@ def main(argv=None):
             except (OSError, ValueError):
                 raise RehearsalError("Cannot create new acknowledgement file.") from None
             return 0
-        cases = ([("single-case", load_custom_case(*args.case_files))] if args.case_files is not None else
+        cases = (load_archive_suite(args.archive_manifest) if args.archive_manifest is not None else
+                 [("single-case", load_custom_case(*args.case_files))] if args.case_files is not None else
                  load_suite(args.suite_file) if args.suite_file is not None else
                  (load_custom_case(args.alert_file, args.expect_file),) if args.alert_file else _CASES)
         if args.in_process:
@@ -963,9 +995,11 @@ def main(argv=None):
             with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=5.0,
                               follow_redirects=False, trust_env=False) as client:
                 key = os.getenv("WEDGE_API_KEY", "")
+                if args.archive_manifest is not None and preflight(client, key)["status"] != "passed":
+                    raise RehearsalError("Archive rehearsal requires both adapters in simulation mode.")
                 report = (rehearse_suite(client, key, cases, diagnostics=args.diagnostics) if suite_mode else
                           {"status": "passed", "alerts": rehearse(client, key, cases)})
-            if args.case_files is not None:
+            if args.case_files is not None or args.archive_manifest is not None:
                 report["transport"] = "local_http"
     except RehearsalError as exc:
         if args.junit:
