@@ -13,7 +13,7 @@ import reconciliation_report
 from http_framing import REQUEST_ID_PATTERN
 from json_limits import decode_json_wire_text
 from relay_rehearsal import (
-    RehearsalError, _BODY_ERRORS, _CASE_NAME, _MAX_SUITE_CASES, _in_process_client,
+    RehearsalError, _BODY_ERRORS, _CASE_NAME, _MAX_FIXTURE_BYTES, _MAX_SUITE_CASES, _in_process_client,
     _decode_response, _issue_keys, _read_fixture, _suite_fixture, _unique_object,
     capture_simulation, inspect_alert,
 )
@@ -38,6 +38,49 @@ def _saved_rejection(raw):
 def _body_error_reason(detail):
     return next((reason for reason, message in _BODY_ERRORS.items()
                  if detail == message), None)
+
+
+def draft_expectation_from_ack(ack_file, output_file):
+    """Project saved simulation or rejection evidence into a private fixture, without replay."""
+    try:
+        with Path(ack_file).open("rb") as file:
+            raw = file.read(reconciliation_report.MAX_BYTES + 1)
+    except (OSError, ValueError):
+        raise RehearsalError("Cannot read saved acknowledgement file.") from None
+    if not 0 < len(raw) <= reconciliation_report.MAX_BYTES:
+        raise RehearsalError("Saved acknowledgement must contain 1 to 65536 bytes.")
+    try:
+        body = _decode_response(raw)
+        # Reject malformed Unicode even in fields omitted from the draft.
+        json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        rejection = _saved_rejection(raw)
+        if rejection is not None:
+            status, value = rejection
+            if status == 400:
+                draft = {"body_error": value}
+            else:
+                draft = {"issues": [{"loc": issue["loc"], "type": issue["type"]}
+                                    for issue in body["detail"]]}
+        elif isinstance(body, dict) and body.get("platform") == "MT5":
+            context = reconciliation_report._simulation_context(raw)
+            details = {"mock": True, "symbol": context["symbol"], "action": context["action"],
+                       "volume": context["requested_volume"], "magic_number": context["magic_number"]}
+            draft = {"platform": "MT5", "details": details}
+        elif isinstance(body, dict) and body.get("platform") == "Solana":
+            context = quote_report._simulation_context(raw)
+            draft = {"platform": "Solana", "details": {"mock": True, **context}}
+        else:
+            raise ValueError
+        encoded = (json.dumps(draft, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+    except (ValueError, RecursionError, OverflowError, RehearsalError):
+        raise RehearsalError("Expected a valid saved simulation or recognized validation rejection.") from None
+    if len(encoded) > _MAX_FIXTURE_BYTES:
+        raise RehearsalError("Draft exceeds the expectation fixture size limit.")
+    try:
+        with Path(output_file).open("xb") as file:
+            file.write(encoded)
+    except (OSError, ValueError):
+        raise RehearsalError("Cannot create new expectation draft file.") from None
 
 
 def _compare_body_rejection(alert, saved_reason):
@@ -446,6 +489,9 @@ def main(argv=None):
     parser.add_argument("--manifest", help="JSON manifest of archived alerts with saved or explicitly missing acknowledgements.")
     parser.add_argument("--missing-ack-alert",
                         help="Review an original alert with no saved acknowledgement (always requires review).")
+    parser.add_argument("--draft-expectation-from-ack", metavar="ACK",
+                        help="Draft a private regression expectation from saved simulation or rejection evidence.")
+    parser.add_argument("--output-file", help="New UTF-8 expectation file (draft mode only).")
     parser.add_argument("--require-clear-review", action="store_true",
                         help="Exit 3 for matched intent with outstanding review; preserve exits 1 and 2.")
     parser.add_argument("--require-correlation", action="store_true",
@@ -460,6 +506,22 @@ def main(argv=None):
     formats.add_argument("--review-junit", action="store_true",
                          help="Export strict, redacted archive review as JUnit XML.")
     args = parser.parse_args(argv)
+    if args.draft_expectation_from_ack is not None:
+        if not args.output_file:
+            parser.error("--draft-expectation-from-ack requires --output-file")
+        if (any(value is not None for value in (args.manifest, args.missing_ack_alert,
+                                                args.ack_file, args.alert_file)) or
+                any((args.require_clear_review, args.require_correlation, args.detect_validation_drift,
+                     args.review_summary, args.review_csv, args.review_junit))):
+            parser.error("--draft-expectation-from-ack cannot be combined with archive review options")
+        try:
+            draft_expectation_from_ack(args.draft_expectation_from_ack, args.output_file)
+        except RehearsalError as exc:
+            print(f"Archive draft failed: {exc}", file=sys.stderr)
+            return 1
+        return 0
+    if args.output_file is not None:
+        parser.error("--output-file requires --draft-expectation-from-ack")
     if args.require_correlation and args.manifest is None:
         parser.error("--require-correlation requires --manifest")
     if args.review_csv and args.manifest is None:

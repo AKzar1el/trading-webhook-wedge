@@ -433,6 +433,36 @@ in the smoke report. To troubleshoot privately, use
 for suite-style JSON, or add `--junit` for redacted test output. This does not
 establish independent expectations or authorize execution.
 
+### Draft a regression expectation from saved evidence
+
+If the relay already captured a simulated acknowledgement or a recognized
+HTTP 400/422 validation body, draft a regression expectation from that saved
+body rather than deriving the expected result from today's implementation:
+
+```bash
+python archive_report.py --draft-expectation-from-ack examples/archive/mt5-simulated.json --output-file saved.expected.json
+python relay_rehearsal.py --in-process --case-files examples/archive/mt5-alert.json saved.expected.json
+```
+
+The draft preserves the saved normalized MT5 or Solana simulation intent, or
+the saved rejection's issue locations and codes (including repeated issues)
+or known body-guard reason. It omits free-text comments and validation
+messages. The first command uses only the saved file, not the current app or
+an HTTP server; the second independently compares that expectation with the
+original raw alert using current ingress and simulation. For a real disposable
+loopback rehearsal, use `python local_relay_smoke.py --case-files alert.json saved.expected.json`.
+Exit 0 from the draft command means a new fixture was written, not that it
+matched current behavior. A subsequent rehearsal exits 1 on drift.
+
+Only bounded, unambiguous UTF-8 evidence (up to 64 KiB) and a draft of at most
+16 KiB are accepted. Partial/unknown MT5 outcomes, quote-only acknowledgements,
+missing responses and unrecognized error bodies cannot become simulation
+expectations. Existing files are never overwritten. Review the draft against
+the intended contract before adding it to a suite; it can contain private
+intent values. The saved body is unverified evidence, not proof of historical
+HTTP status, authenticity, execution or permission to retry. No order,
+quote, notification or external network request is made.
+
 ### Capture a simulated acknowledgement from an archived alert
 
 If you kept the original raw alert but did not save its simulated response, create a standalone acknowledgement using the local ASGI app and no server or API key:
