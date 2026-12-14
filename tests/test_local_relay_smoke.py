@@ -80,6 +80,30 @@ class LocalRelaySmokeTests(unittest.TestCase):
             for private in ("private-case-name", "PRIVATE_SYMBOL", "EURUSD", "private-test-key"):
                 self.assertNotIn(private, result.stdout + result.stderr)
 
+            result = self.run_suite(directory, [passing, failing], "--junit", "--diagnostics")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            direct = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "relay_rehearsal.py"), "--in-process",
+                 "--suite-file", "suite.json", "--junit", "--diagnostics"], cwd=root,
+                capture_output=True, text=True, timeout=60, check=False,
+                env={**os.environ, "WEDGE_API_KEY": "", "WEDGE_ENABLE_LIVE_MT5": "0",
+                     "WEDGE_ENABLE_SOLANA_QUOTES": "0", "DISCORD_WEBHOOK_URL": "",
+                     "TELEGRAM_BOT_TOKEN": "", "TELEGRAM_CHAT_ID": ""},
+            )
+            self.assertEqual(direct.returncode, 1, direct.stderr)
+            for output in (result, direct):
+                report = ET.fromstring(output.stdout)
+                self.assertEqual((report.get("tests"), report.get("failures"), report.get("errors")),
+                                 ("2", "1", "0"))
+                cases = report.findall("testcase")
+                self.assertEqual([case.get("name") for case in cases], ["case-01", "case-02"])
+                self.assertIsNone(cases[0].find("failure"))
+                self.assertEqual(cases[1].find("failure").attrib, {
+                    "type": "intent_mismatch", "message": "intent_mismatch; stage=simulate; fields=symbol",
+                })
+                for private in ("private-case-name", "PRIVATE_SYMBOL", "EURUSD", "private-test-key", "request_id"):
+                    self.assertNotIn(private, output.stdout + output.stderr)
+
     def test_invalid_suite_exits_nonzero_without_leaking_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
             result = self.run_suite(directory, [{"name": "private-case-name"}])
@@ -87,7 +111,7 @@ class LocalRelaySmokeTests(unittest.TestCase):
         self.assertIn("suite", result.stderr.lower())
         self.assertNotIn("private-case-name", result.stdout + result.stderr)
         with tempfile.TemporaryDirectory() as directory:
-            result = self.run_suite(directory, [{"name": "private-case-name"}], "--junit")
+            result = self.run_suite(directory, [{"name": "private-case-name"}], "--junit", "--diagnostics")
         self.assertEqual(result.returncode, 1)
         report = ET.fromstring(result.stdout)
         self.assertEqual((report.get("tests"), report.get("failures"), report.get("errors")),

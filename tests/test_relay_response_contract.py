@@ -2,14 +2,15 @@
 
 import json
 import unittest
+import xml.etree.ElementTree as ET
 
 import httpx
 
 from collections import Counter
 
-from local_relay_smoke import summarize_suite
+from local_relay_smoke import smoke_junit, summarize_suite
 from relay_rehearsal import (RehearsalError, RejectedAlert, RejectedBody, _CASES, capture_simulation,
-                             inspect_alert, preflight, rehearse, rehearse_suite)
+                             inspect_alert, junit_report, preflight, rehearse, rehearse_suite)
 
 
 VALIDATION = b'{"status":"valid","engine":"mt5"}'
@@ -56,6 +57,17 @@ class RelayResponseContractTests(unittest.TestCase):
                 self.assertEqual((summary["suite_passed"], summary["suite_failed"]), (0, 1))
                 for private in ("private-value", "private-case", "test-key", "request_id"):
                     self.assertNotIn(private, json.dumps(summary))
+                for xml in (junit_report(report, diagnostics=True), smoke_junit(summary, diagnostics=True)):
+                    failure = ET.fromstring(xml).find("testcase/failure")
+                    self.assertEqual(failure.get("type"), reason)
+                    parts = [reason, f"stage={stage}"]
+                    if "http_status" in extra:
+                        parts.append(f"http_status={extra['http_status']}")
+                    if "fields" in extra:
+                        parts.append("fields=" + ",".join(extra["fields"]))
+                    self.assertEqual(failure.get("message"), "; ".join(parts))
+                    for private in ("private-value", "private-case", "test-key", "request_id"):
+                        self.assertNotIn(private, xml)
 
     def test_summary_never_copies_unrecognized_diagnostic_metadata(self):
         suite = {"status": "failed", "passed": 0, "failed": 2, "alerts": [
@@ -72,6 +84,15 @@ class RelayResponseContractTests(unittest.TestCase):
         ])
         self.assertNotIn("private", json.dumps(summary))
         self.assertNotIn("failure_details", summarize_suite(suite))
+        for xml in (junit_report(suite, diagnostics=True), smoke_junit(summary, diagnostics=True)):
+            failures = ET.fromstring(xml).findall("testcase/failure")
+            self.assertEqual([failure.get("message") for failure in failures],
+                             ["intent_mismatch; fields=symbol", "rehearsal_failed"])
+            self.assertNotIn("private", xml)
+        default = ET.fromstring(junit_report(suite)).find("testcase/failure")
+        self.assertIsNone(default.get("type"))
+        self.assertEqual(default.get("message"),
+                         "Relay expectation did not match; inspect the private JSON report.")
 
     def test_expectation_free_workflows_reject_invalid_simulated_intent(self):
         for payload, platform, intent in _CASES:
