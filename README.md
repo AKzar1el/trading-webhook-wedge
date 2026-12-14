@@ -393,6 +393,25 @@ The draft is private and can contain normalized alert values; do not publish
 it without reviewing its contents. This mode requires `--in-process` and
 never dispatches orders, requests quotes or sends notifications.
 
+After reviewing the draft, run the single fixture through the real disposable
+HTTP transport without creating a suite manifest or starting a server:
+
+```bash
+python local_relay_smoke.py --case-files alert.json draft.expected.json
+python local_relay_smoke.py --case-files alert.json draft.expected.json --junit
+```
+
+The runner uses the same isolated simulation preflight and regression checks
+as a suite. The redacted JSON reports one numbered case, and the optional
+JUnit report contains one test. A matching expectation (including an expected
+400 or 422 rejection) exits 0; a mismatch exits 1 with failed case 1; an
+unreadable or invalid fixture exits 1 with a setup diagnostic (a JUnit error).
+No input files are changed, and no alert values, paths or credentials appear
+in the smoke report. To troubleshoot privately, use
+`python relay_rehearsal.py --in-process --case-files alert.json draft.expected.json`
+for suite-style JSON, or add `--junit` for redacted test output. This does not
+establish independent expectations or authorize execution.
+
 ### Capture a simulated acknowledgement from an archived alert
 
 If you kept the original raw alert but did not save its simulated response, create a standalone acknowledgement using the local ASGI app and no server or API key:
