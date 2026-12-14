@@ -14,6 +14,46 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class LocalRelaySmokeTests(unittest.TestCase):
+    def test_preflight_only_checks_disposable_http_without_a_suite(self):
+        env = {**os.environ, "WEDGE_API_KEY": "synthetic-test-key",
+               "WEDGE_ENABLE_LIVE_MT5": "0", "WEDGE_ENABLE_SOLANA_QUOTES": "0",
+               "DISCORD_WEBHOOK_URL": "", "TELEGRAM_BOT_TOKEN": "", "TELEGRAM_CHAT_ID": ""}
+        # Exercise the real CLI and prove no second rehearsal or fixture is dispatched.
+        script = (
+            "import local_relay_smoke as smoke; from unittest.mock import patch; "
+            "from unittest.mock import ANY; "
+            "spy = patch.object(smoke, 'run_rehearsal', wraps=smoke.run_rehearsal).start(); "
+            "code = smoke.main(['--preflight-only']); "
+            "spy.assert_called_once_with(ANY, '--preflight', '--check-auth', '--check-framing'); "
+            "raise SystemExit(code)"
+        )
+        result = subprocess.run([sys.executable, "-B", "-c", script], cwd=ROOT,
+                                capture_output=True, text=True, timeout=60, check=False, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "status": "passed", "health": "online", "readiness": "ready",
+            "capabilities": {"mt5": "simulated", "solana": "simulated"},
+            "auth_contract": {"status": "passed", "checks": 12},
+            "framing_contract": {"status": "passed", "checks": 14},
+            "transport": "local_http",
+        })
+        self.assertNotIn("synthetic-test-key", result.stdout + result.stderr)
+
+    def test_preflight_only_rejects_incompatible_options(self):
+        for args in (("--suite-file", "unused.json"), ("--case-files", "unused.json", "unused.expected.json"),
+                     ("--junit",), ("--diagnostics",)):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    [sys.executable, "-B", str(ROOT / "local_relay_smoke.py"), "--preflight-only", *args],
+                    cwd=ROOT, capture_output=True, text=True, timeout=15, check=False,
+                    env={**os.environ, "WEDGE_API_KEY": "", "WEDGE_ENABLE_LIVE_MT5": "0",
+                         "WEDGE_ENABLE_SOLANA_QUOTES": "0", "DISCORD_WEBHOOK_URL": "",
+                         "TELEGRAM_BOT_TOKEN": "", "TELEGRAM_CHAT_ID": ""},
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("--preflight-only", result.stderr)
+
     def run_suite(self, directory, entries, *args):
         root = Path(directory)
         (root / "suite.json").write_text(json.dumps(entries), encoding="utf-8")

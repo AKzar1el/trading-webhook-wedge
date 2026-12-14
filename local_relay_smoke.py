@@ -97,7 +97,7 @@ def smoke_junit(summary, *, diagnostics=False):
 
 
 def smoke(suite_file=None, *, comparison_file=None, comparison_paths=None, inspection_files=None,
-          case_files=None, diagnostics=False):
+          case_files=None, diagnostics=False, preflight_only=False):
     # A standalone process: never inherit the operator's key or execution settings.
     with patch.dict(os.environ, {
         "WEDGE_API_KEY": token_urlsafe(32),
@@ -149,7 +149,9 @@ def smoke(suite_file=None, *, comparison_file=None, comparison_paths=None, inspe
                 }:
                     raise RuntimeError("Local simulation preflight did not pass.")
 
-                if inspection_files is not None:
+                if preflight_only:
+                    summary = preflight
+                elif inspection_files is not None:
                     args = ["--inspect-summary"]
                     for path in inspection_files:
                         args.extend(("--inspect-alert-file", str(Path(path).absolute())))
@@ -207,6 +209,8 @@ def smoke(suite_file=None, *, comparison_file=None, comparison_paths=None, inspe
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--preflight-only", action="store_true",
+                      help="Check disposable HTTP readiness, authentication and framing without alert fixtures.")
     mode.add_argument("--suite-file", help="Custom relay suite manifest (default: built-in examples).")
     mode.add_argument("--case-files", nargs=2, metavar=("ALERT", "EXPECT"),
                       help="Rehearse one alert/expectation pair over disposable HTTP without a manifest.")
@@ -220,6 +224,8 @@ def main(argv=None):
     parser.add_argument("--diagnostics", action="store_true",
                         help="Include redacted failure details in regression suite JSON or JUnit.")
     args = parser.parse_args(argv)
+    if args.preflight_only and (args.junit or args.diagnostics):
+        parser.error("--preflight-only emits preflight JSON; it does not support --junit or --diagnostics")
     if args.diagnostics and (args.compare_manifest is not None or
                              args.compare_alert_files is not None or args.inspect_alert_file is not None):
         parser.error("--diagnostics is for regression suites only")
@@ -232,7 +238,7 @@ def main(argv=None):
         report = smoke(args.suite_file, comparison_file=args.compare_manifest,
                        comparison_paths=args.compare_alert_files,
                        inspection_files=args.inspect_alert_file, case_files=args.case_files,
-                       diagnostics=args.diagnostics)
+                       diagnostics=args.diagnostics, preflight_only=args.preflight_only)
         if args.inspect_alert_file is not None:
             print(json.dumps(report, indent=2))
             return 0 if report["status"] == "passed" else 1
