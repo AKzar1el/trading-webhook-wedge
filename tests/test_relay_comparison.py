@@ -1,3 +1,4 @@
+import csv
 import io
 import json
 import os
@@ -144,6 +145,42 @@ class RelayComparisonTests(unittest.TestCase):
         self.assertEqual(stdout.getvalue(), "")
         self.assertIn("simulation", stderr.getvalue().lower())
         self.assertNotIn("synthetic-test-key", stderr.getvalue())
+
+    def test_direct_pair_csv_uses_redacted_summary_and_exit_codes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            before, after = root / "private-before.json", root / "private-after.json"
+            raw = b'{"engine":"mt5","symbol":"=PRIVATE-SYMBOL","action":"buy","volume":1}'
+            before.write_bytes(raw)
+            for payload, expected, status, fields, reason in (
+                (raw, 0, "matched", "", ""),
+                (raw.replace(b'"volume":1', b'"volume":2'), 2, "mismatched", "volume", ""),
+                (raw.replace(b'"volume":1', b'"volume":-1'), 1, "needs_review", "", "validation_rejected"),
+                (b'\xff', 1, "needs_review", "", "invalid_utf8"),
+            ):
+                with self.subTest(status=status, reason=reason):
+                    after.write_bytes(payload)
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with redirect_stdout(stdout), redirect_stderr(stderr):
+                        code = main(["--in-process", "--compare-alert-files", str(before), str(after),
+                                     "--comparison-csv"])
+                    self.assertEqual(code, expected)
+                    self.assertEqual(stderr.getvalue(), "")
+                    self.assertNotIn("private-", stdout.getvalue().lower())
+                    row, = csv.DictReader(io.StringIO(stdout.getvalue()))
+                    self.assertEqual((row["index"], row["status"], row["mismatched_fields"],
+                                      row["after_reason"]), ("1", status, fields, reason))
+                    self.assertEqual((before.read_bytes(), after.read_bytes()), (raw, payload))
+
+    def test_comparison_csv_requires_comparison_and_excludes_junit(self):
+        for args in (["--in-process", "--comparison-csv"],
+                     ["--in-process", "--preflight", "--comparison-csv"],
+                     ["--in-process", "--compare-alert-files", "a", "b", "--comparison-csv", "--junit"]):
+            with self.subTest(args=args), patch("relay_rehearsal._in_process_client") as client, \
+                    redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                main(args)
+            self.assertEqual(exc.exception.code, 2)
+            client.assert_not_called()
 
     def test_comparison_manifest_retains_mixed_outcomes_without_values(self):
         valid = b'{"engine":"mt5","symbol":"PRIVATE-SYMBOL","action":"buy","volume":1}'
