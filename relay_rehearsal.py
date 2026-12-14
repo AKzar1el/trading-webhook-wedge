@@ -507,6 +507,31 @@ def compare_alerts(client, key, alert_files):
     return report
 
 
+def _comparison_case(client, key, paths, index):
+    report = compare_alerts(client, key, paths)
+    case = {"index": index, "status": report["status"],
+            "mismatched_fields": report["mismatched_fields"],
+            "before_status": report["alerts"][0]["status"],
+            "after_status": report["alerts"][1]["status"]}
+    if report["status"] == "needs_review":
+        # Reuse the inspector's allowlisted projection, not private response details.
+        case["review_sides"] = {
+            side: {key: value for key, value in row.items() if key != "index"}
+            for side, row in zip(("before", "after"), inspection_summary(report)["alerts"])
+            if row["status"] != "simulated"
+        }
+    return case
+
+
+def compare_pair_summary(client, key, paths):
+    """Use the redacted manifest report contract for one explicit pair."""
+    case = _comparison_case(client, key, paths, 1)
+    counts = dict.fromkeys(("matched", "mismatched", "needs_review"), 0)
+    counts[case["status"]] = 1
+    return {"status": case["status"], "counts": counts, "pairs": [case],
+            "transport": "in_process"}
+
+
 def load_comparison_manifest(manifest_file):
     """Validate the bounded manifest before opening the offline client."""
     try:
@@ -545,17 +570,7 @@ def compare_manifest(client, key, root, entries):
                 side: {"status": "failed", "reason": "invalid_fixture"} for side in invalid_sides
             }
         else:
-            report = compare_alerts(client, key, paths)
-            case.update(status=report["status"], mismatched_fields=report["mismatched_fields"],
-                        before_status=report["alerts"][0]["status"],
-                        after_status=report["alerts"][1]["status"])
-            if report["status"] == "needs_review":
-                # Reuse the inspector's allowlisted projection, not private response details.
-                case["review_sides"] = {
-                    side: {key: value for key, value in row.items() if key != "index"}
-                    for side, row in zip(("before", "after"), inspection_summary(report)["alerts"])
-                    if row["status"] != "simulated"
-                }
+            case = _comparison_case(client, key, paths, index)
         counts[case["status"]] += 1
         pairs.append(case)
     status = ("needs_review" if counts["needs_review"] else
@@ -569,7 +584,7 @@ def comparison_junit_report(report=None):
     if report is None:
         root = ET.Element("testsuite", name=name, tests="1", failures="0", errors="1")
         case = ET.SubElement(root, "testcase", classname=name, name="comparison-setup")
-        ET.SubElement(case, "error", message="Comparison manifest could not run.")
+        ET.SubElement(case, "error", message="Comparison could not run.")
     else:
         counts = report["counts"]
         root = ET.Element("testsuite", name=name, tests=str(len(report["pairs"])),
@@ -658,13 +673,13 @@ def main(argv=None):
     parser.add_argument("--expect-file", help="JSON expected normalized intent or HTTP 422 issues.")
     parser.add_argument("--suite-file", help="JSON manifest of named alert/expectation file pairs.")
     parser.add_argument("--junit", action="store_true",
-                        help="Emit a redacted JUnit XML report (suite or comparison manifest).")
+                        help="Emit a redacted JUnit XML report (suite or comparison).")
     parser.add_argument("--inspect-alert-file", action="append",
                         help="Preview raw alerts (in-process, or explicit loopback port with --inspect-summary).")
     parser.add_argument("--inspect-summary", action="store_true",
                         help="Emit redacted inspection triage metadata without alert values.")
     parser.add_argument("--compare-alert-files", nargs=2, metavar=("BEFORE", "AFTER"),
-                        help="Compare normalized intent for two raw alerts (in-process only).")
+                        help="Compare two raw alerts (in-process or explicit loopback port; HTTP output is redacted).")
     parser.add_argument("--compare-manifest", help="Compare before/after alert pairs (in-process or explicit loopback port).")
     parser.add_argument("--capture-alert-file", help="Archived raw alert to capture as a simulated acknowledgement.")
     parser.add_argument("--output-file", help="New UTF-8 acknowledgement file (capture mode only).")
@@ -675,8 +690,8 @@ def main(argv=None):
         parser.error("--check-auth requires --preflight")
     if args.check_framing and not args.preflight:
         parser.error("--check-framing requires --preflight")
-    if args.junit and not (args.suite_file or args.compare_manifest):
-        parser.error("--junit requires --suite-file or --compare-manifest")
+    if args.junit and not (args.suite_file or args.compare_manifest or args.compare_alert_files):
+        parser.error("--junit requires --suite-file, --compare-manifest or --compare-alert-files")
     if args.preflight and any(value is not None for value in (
             args.alert_file, args.expect_file, args.suite_file, args.capture_alert_file,
             args.inspect_alert_file, args.compare_alert_files, args.output_file)):
@@ -689,8 +704,8 @@ def main(argv=None):
                 args.compare_alert_files, args.capture_alert_file, args.output_file)):
             parser.error("--compare-manifest cannot be combined with other alert operations")
     if args.compare_alert_files is not None:
-        if not args.in_process:
-            parser.error("--compare-alert-files requires --in-process")
+        if not args.in_process and args.port is None:
+            parser.error("--compare-alert-files requires --in-process or an explicit loopback --port")
         if any(value is not None for value in (args.alert_file, args.expect_file,
                 args.suite_file, args.inspect_alert_file, args.capture_alert_file, args.output_file)):
             parser.error("--compare-alert-files cannot be combined with other alert operations")
@@ -749,10 +764,20 @@ def main(argv=None):
             print(comparison_junit_report(report) if args.junit else json.dumps(report, indent=2, allow_nan=False))
             return {"matched": 0, "mismatched": 2, "needs_review": 1}[report["status"]]
         if args.compare_alert_files is not None:
-            with _in_process_client() as (client, key):
-                report = compare_alerts(client, key, args.compare_alert_files)
-            report["transport"] = "in_process"
-            print(json.dumps(report, indent=2, allow_nan=False))
+            if args.in_process:
+                with _in_process_client() as (client, key):
+                    compare = compare_pair_summary if args.junit else compare_alerts
+                    report = compare(client, key, args.compare_alert_files)
+                report["transport"] = "in_process"
+            else:
+                key = os.getenv("WEDGE_API_KEY", "")
+                with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=5.0,
+                                  follow_redirects=False, trust_env=False) as client:
+                    if preflight(client, key)["status"] != "passed":
+                        raise RehearsalError("Comparison requires both adapters in simulation mode.")
+                    report = compare_pair_summary(client, key, args.compare_alert_files)
+                report["transport"] = "local_http"
+            print(comparison_junit_report(report) if args.junit else json.dumps(report, indent=2, allow_nan=False))
             return {"matched": 0, "mismatched": 2, "needs_review": 1}[report["status"]]
         if args.inspect_alert_file is not None:
             if not args.in_process:
@@ -803,7 +828,8 @@ def main(argv=None):
                           {"status": "passed", "alerts": rehearse(client, key, cases)})
     except RehearsalError as exc:
         if args.junit:
-            print(comparison_junit_report() if args.compare_manifest is not None else junit_report())
+            print(comparison_junit_report() if (args.compare_manifest is not None or
+                                               args.compare_alert_files is not None) else junit_report())
         else:
             print(f"Rehearsal failed: {exc}", file=sys.stderr)
         return 1

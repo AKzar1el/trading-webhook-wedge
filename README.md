@@ -249,6 +249,15 @@ python relay_rehearsal.py --in-process --compare-alert-files before.json after.j
 
 The report includes both inspection outcomes (index 1 is before, index 2 is after) and `mismatched_fields`. Exit 0 means both alerts normalize to the same simulated intent (`matched`); exit 2 means intent differs (`mismatched`), listing changed fields or `platform` if the engines differ. Exit 1 means at least one alert was rejected or unreadable (`needs_review`), so no comparison is made and `mismatched_fields` is null. Both files are read unchanged. This compares current normalized intent, not historical execution, quote accuracy, or independently expected behavior; it never sends a live webhook. Keep the report private.
 
+To compare just two templates over real, disposable loopback HTTP without writing a manifest:
+
+```bash
+python local_relay_smoke.py --compare-alert-files before.json after.json
+python local_relay_smoke.py --compare-alert-files before.json after.json --junit
+```
+
+The runner uses the same isolated simulation preflight, authentication and framing checks as the manifest workflow. The JSON uses the redacted comparison-manifest format with exactly one numbered pair; it reports changed field names or the affected review side, never raw values, file paths or credentials. JUnit reports one pass, failure or error. Exit 0 means matching intent, 2 means changed intent, and 1 means review or setup is needed. The input files are unchanged and no manifest is created. For an existing trusted loopback Wedge, use `python relay_rehearsal.py --port 8000 --compare-alert-files before.json after.json` with its configured key; it requires successful simulation preflight and also emits redacted JSON (or JUnit with `--junit`). The original in-process JSON comparison remains private; adding `--junit` emits a redacted single-pair test report. These checks do not establish execution readiness or authorize a trade.
+
 For a relay migration involving several templates, try the [synthetic comparison manifest](examples/relay/comparison.json):
 
 ```bash
