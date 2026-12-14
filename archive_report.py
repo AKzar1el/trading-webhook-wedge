@@ -40,8 +40,8 @@ def _body_error_reason(detail):
                  if detail == message), None)
 
 
-def draft_expectation_from_ack(ack_file, output_file):
-    """Project saved simulation or rejection evidence into a private fixture, without replay."""
+def _draft_expectation_bytes(ack_file):
+    """Project saved simulation or rejection evidence without replay."""
     try:
         with Path(ack_file).open("rb") as file:
             raw = file.read(reconciliation_report.MAX_BYTES + 1)
@@ -76,6 +76,12 @@ def draft_expectation_from_ack(ack_file, output_file):
         raise RehearsalError("Expected a valid saved simulation or recognized validation rejection.") from None
     if len(encoded) > _MAX_FIXTURE_BYTES:
         raise RehearsalError("Draft exceeds the expectation fixture size limit.")
+    return encoded
+
+
+def draft_expectation_from_ack(ack_file, output_file):
+    """Create a private expectation fixture without replacing existing files."""
+    encoded = _draft_expectation_bytes(ack_file)
     try:
         with Path(output_file).open("xb") as file:
             file.write(encoded)
@@ -401,8 +407,7 @@ def _review_junit(report=None, *, manifest=True):
     return ET.tostring(root, encoding="unicode")
 
 
-def report_from_manifest(manifest_file, *, require_correlation=False, detect_validation_drift=False):
-    """Reconcile a bounded set of archived records without losing later outcomes."""
+def _load_archive_manifest(manifest_file):
     try:
         path = Path(manifest_file).resolve(strict=True)
         if not path.is_file():
@@ -433,6 +438,52 @@ def report_from_manifest(manifest_file, *, require_correlation=False, detect_val
                     or not all(isinstance(value, str) and re.fullmatch(REQUEST_ID_PATTERN, value)
                                for value in correlation.values())):
                 raise RehearsalError(f"Manifest case {index}: invalid correlation metadata.")
+    return path, entries
+
+
+def draft_suite_from_archive(manifest_file, output_dir):
+    """Build a private, independently reviewable suite from saved evidence only."""
+    path, entries = _load_archive_manifest(manifest_file)
+    peers = _correlation_peers(entries)
+    fixtures, suite = [], []
+    # Validate all inputs before creating any output. Never silently omit a case.
+    for index, entry in enumerate(entries, 1):
+        correlation = entry.get("correlation")
+        if entry["ack"] is None:
+            raise RehearsalError(f"Manifest case {index}: missing saved acknowledgement.")
+        if index in peers or (correlation and correlation["request_id"] != correlation["acknowledgement_id"]):
+            raise RehearsalError(f"Manifest case {index}: ambiguous correlation metadata.")
+        try:
+            alert = _read_fixture(_suite_fixture(path.parent, entry["alert"]), "Alert")
+            expected = _draft_expectation_bytes(_suite_fixture(path.parent, entry["ack"]))
+        except RehearsalError as exc:
+            raise RehearsalError(f"Manifest case {index}: {exc}") from None
+        name = f"case-{index:02d}"
+        alert_name, expect_name = f"{name}.alert.json", f"{name}.expected.json"
+        fixtures.extend(((alert_name, alert), (expect_name, expected)))
+        suite.append({"name": name, "alert": alert_name, "expect": expect_name})
+    encoded = (json.dumps(suite, indent=2) + "\n").encode("utf-8")
+    if len(encoded) > _MAX_FIXTURE_BYTES:
+        raise RehearsalError("Draft suite exceeds the manifest size limit.")
+    try:
+        target = Path(output_dir)
+        target.mkdir(mode=0o700)
+    except (OSError, ValueError):
+        raise RehearsalError("Cannot create new draft suite directory.") from None
+    try:
+        for name, content in fixtures:
+            with (target / name).open("xb") as file:
+                file.write(content)
+        # Publish the manifest last; an interrupted draft is not a usable suite.
+        with (target / "suite.json").open("xb") as file:
+            file.write(encoded)
+    except (OSError, ValueError):
+        raise RehearsalError("Cannot write draft suite; inspect the new directory for partial output.") from None
+
+
+def report_from_manifest(manifest_file, *, require_correlation=False, detect_validation_drift=False):
+    """Reconcile a bounded set of archived records without losing later outcomes."""
+    path, entries = _load_archive_manifest(manifest_file)
 
     counts = {"matched": 0, "mismatched": 0, "invalid": 0}
     # Keep the existing report shape for manifests containing only saved pairs.
@@ -491,7 +542,10 @@ def main(argv=None):
                         help="Review an original alert with no saved acknowledgement (always requires review).")
     parser.add_argument("--draft-expectation-from-ack", metavar="ACK",
                         help="Draft a private regression expectation from saved simulation or rejection evidence.")
+    parser.add_argument("--draft-suite-from-archive", metavar="MANIFEST",
+                        help="Draft a private regression suite from saved archive evidence.")
     parser.add_argument("--output-file", help="New UTF-8 expectation file (draft mode only).")
+    parser.add_argument("--output-dir", help="New directory for an archive suite draft.")
     parser.add_argument("--require-clear-review", action="store_true",
                         help="Exit 3 for matched intent with outstanding review; preserve exits 1 and 2.")
     parser.add_argument("--require-correlation", action="store_true",
@@ -506,6 +560,23 @@ def main(argv=None):
     formats.add_argument("--review-junit", action="store_true",
                          help="Export strict, redacted archive review as JUnit XML.")
     args = parser.parse_args(argv)
+    if args.draft_suite_from_archive is not None:
+        if not args.output_dir:
+            parser.error("--draft-suite-from-archive requires --output-dir")
+        if (any(value is not None for value in (args.manifest, args.missing_ack_alert,
+                                                args.ack_file, args.alert_file,
+                                                args.draft_expectation_from_ack, args.output_file)) or
+                any((args.require_clear_review, args.require_correlation, args.detect_validation_drift,
+                     args.review_summary, args.review_csv, args.review_junit))):
+            parser.error("--draft-suite-from-archive cannot be combined with archive review or single draft options")
+        try:
+            draft_suite_from_archive(args.draft_suite_from_archive, args.output_dir)
+        except RehearsalError as exc:
+            print(f"Archive suite draft failed: {exc}", file=sys.stderr)
+            return 1
+        return 0
+    if args.output_dir is not None:
+        parser.error("--output-dir requires --draft-suite-from-archive")
     if args.draft_expectation_from_ack is not None:
         if not args.output_file:
             parser.error("--draft-expectation-from-ack requires --output-file")

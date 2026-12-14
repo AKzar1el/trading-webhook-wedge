@@ -141,3 +141,90 @@ class ArchiveExpectationDraftTests(unittest.TestCase):
                 main(["--draft-expectation-from-ack", "saved.json", "--output-file", "out.json", *extra])
             self.assertEqual(exc.exception.code, 2)
             client.assert_not_called()
+
+    def run_suite_draft(self, manifest, output):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch("archive_report._in_process_client") as client, \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            code = main(["--draft-suite-from-archive", str(manifest),
+                         "--output-dir", str(output)])
+        client.assert_not_called()
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_archive_suite_preserves_saved_drift_and_original_bytes(self):
+        project = EXAMPLES.parent
+        archive = EXAMPLES / "archive"
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "draft"
+            self.assertEqual(self.run_suite_draft(archive / "rejections.json", output), (0, "", ""))
+            suite = output / "suite.json"
+            entries = json.loads(suite.read_bytes())
+            self.assertEqual([entry["name"] for entry in entries], ["case-01", "case-02", "case-03"])
+            originals = json.loads((archive / "rejections.json").read_bytes())
+            for entry, original in zip(entries, originals):
+                self.assertEqual((output / entry["alert"]).read_bytes(),
+                                 (archive / original["alert"]).read_bytes())
+            self.assertEqual(json.loads((output / entries[0]["expect"]).read_bytes()),
+                             json.loads((output / entries[1]["expect"]).read_bytes()))
+            env = {**os.environ, "WEDGE_ENABLE_LIVE_MT5": "0", "WEDGE_ENABLE_SOLANA_QUOTES": "0",
+                   "WEDGE_API_KEY": "", "DISCORD_WEBHOOK_URL": "", "TELEGRAM_BOT_TOKEN": "",
+                   "TELEGRAM_CHAT_ID": "", "PYTHONDONTWRITEBYTECODE": "1"}
+            result = subprocess.run([sys.executable, "-B", str(project / "local_relay_smoke.py"),
+                                     "--suite-file", str(suite), "--diagnostics"],
+                                    cwd=directory, env=env, capture_output=True, text=True,
+                                    timeout=60, check=False)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["suite_passed"], 2)
+            self.assertEqual(report["failed_cases"], [2])
+            before = {path.name: path.read_bytes() for path in output.iterdir()}
+            self.assertEqual(self.run_suite_draft(archive / "rejections.json", output)[0], 1)
+            self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()}, before)
+
+    def test_archive_suite_rejects_unsupported_or_ambiguous_evidence_before_output(self):
+        archive = EXAMPLES / "archive"
+        for manifest in ("clean.json", "missing.json", "invalid-ack.json", "correlation-reuse.json",
+                         "correlation.json", "mixed.json"):
+            with self.subTest(manifest=manifest), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "private-draft"
+                code, stdout, stderr = self.run_suite_draft(archive / manifest, output)
+                self.assertEqual((code, stdout), (1, ""))
+                self.assertNotIn("private-draft", stderr)
+                self.assertFalse(output.exists())
+
+    def test_archive_suite_rehearses_all_supported_saved_outcomes(self):
+        archive, relay = EXAMPLES / "archive", EXAMPLES / "relay"
+        solana = json.loads((relay / "solana-buy.expected.json").read_bytes())
+        solana["details"]["comment"] = "synthetic saved acknowledgement"
+        saved = (
+            ((archive / "mt5-alert.json").read_bytes(), (archive / "mt5-simulated.json").read_bytes()),
+            ((relay / "solana-buy.json").read_bytes(), json.dumps({"status": "simulated", **solana}).encode()),
+            ((archive / "mt5-rejected-alert.json").read_bytes(), (archive / "mt5-rejected-ack.json").read_bytes()),
+            (b"\xff", b'{"detail":"Webhook body must be UTF-8 JSON without a BOM."}'),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            entries = []
+            for index, (alert, ack) in enumerate(saved):
+                alert_name, ack_name = f"alert-{index}", f"ack-{index}"
+                (root / alert_name).write_bytes(alert)
+                (root / ack_name).write_bytes(ack)
+                entries.append({"name": f"private-label-{index}", "alert": alert_name, "ack": ack_name,
+                                "correlation": {"request_id": f"private-id-{index}",
+                                                "acknowledgement_id": f"private-id-{index}"}})
+            manifest, output = root / "archive.json", root / "draft"
+            manifest.write_text(json.dumps(entries), encoding="utf-8")
+            self.assertEqual(self.run_suite_draft(manifest, output), (0, "", ""))
+            suite = output / "suite.json"
+            self.assertNotIn(b"private-", suite.read_bytes())
+            env = {**os.environ, "WEDGE_ENABLE_LIVE_MT5": "0", "WEDGE_ENABLE_SOLANA_QUOTES": "0",
+                   "WEDGE_API_KEY": "", "DISCORD_WEBHOOK_URL": "", "TELEGRAM_BOT_TOKEN": "",
+                   "TELEGRAM_CHAT_ID": "", "PYTHONDONTWRITEBYTECODE": "1"}
+            result = subprocess.run([sys.executable, "-B", str(EXAMPLES.parent / "local_relay_smoke.py"),
+                                     "--suite-file", str(suite)], cwd=directory, env=env,
+                                    capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["suite_passed"], 4)
+            for index, (alert, ack) in enumerate(saved):
+                self.assertEqual((root / f"alert-{index}").read_bytes(), alert)
+                self.assertEqual((root / f"ack-{index}").read_bytes(), ack)

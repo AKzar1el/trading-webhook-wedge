@@ -463,6 +463,27 @@ intent values. The saved body is unverified evidence, not proof of historical
 HTTP status, authenticity, execution or permission to retry. No order,
 quote, notification or external network request is made.
 
+To turn several saved alert/acknowledgement pairs into one portable regression
+suite, create a new private directory from an archive manifest:
+
+```bash
+python archive_report.py --draft-suite-from-archive examples/archive/rejections.json --output-dir regression-draft
+python local_relay_smoke.py --suite-file regression-draft/suite.json --diagnostics
+```
+
+The draft copies original alert bytes and derives expectations exclusively from
+saved simulation or recognized rejection bodies. Cases use numbered filenames
+and names in original manifest order, without copying correlation IDs or the
+original case labels. The command rejects the entire draft before writing if
+any pair is missing, invalid, unsupported, or has recorded mismatched/reused
+correlation IDs; absent correlation metadata is still unverified. It requires a
+new output directory and never overwrites existing files. An I/O error may leave
+partial output; inspect that directory rather than treating it as a valid suite.
+The example deliberately contains one historical validation mismatch, so the
+second command exits 1 with case 2 failing. Review the draft, keep its private
+alert bytes and intent values out of shared logs, and use only independently
+approved expectations. Drafting itself uses no app, webhook, or network.
+
 ### Capture a simulated acknowledgement from an archived alert
 
 If you kept the original raw alert but did not save its simulated response, create a standalone acknowledgement using the local ASGI app and no server or API key:
