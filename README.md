@@ -370,6 +370,29 @@ python relay_rehearsal.py --in-process --suite-file examples/relay/suite.json --
 
 This writes JUnit XML to standard output instead of JSON. Cases are identified as `case-01`, `case-02`, and so on in manifest order; expected rejections count as passes. A failed expectation becomes a test failure, and a suite setup error becomes one `suite-setup` error. Exit 0 still means all cases passed; exit 1 means a case or suite setup failed. The XML omits fixture labels, paths, request IDs, submitted values, and raw diagnostics; rerun the default JSON command privately to investigate failures. It does not send any additional requests or enable execution. The flag requires `--suite-file` and also works with the existing local HTTP rehearsal. On Windows PowerShell, use `| Out-File -Encoding utf8 relay-results.xml` instead of shell redirection if your report importer requires UTF-8.
 
+### Draft an expectation for a reusable regression fixture
+
+To bootstrap a reusable regression fixture from a raw alert instead of copying
+the inspector output by hand, draft an expectation in a new private file:
+
+```bash
+python relay_rehearsal.py --in-process --draft-expectation-file alert.json --output-file draft.expected.json
+python relay_rehearsal.py --in-process --alert-file alert.json --expect-file draft.expected.json
+```
+
+Review and, where necessary, correct the draft against the intended relay
+behavior **before** using it as a regression expectation. It reflects the
+current implementation, not an independent specification or historical result.
+It uses the original alert bytes and writes the existing expectation schema:
+normalized MT5 or Solana intent, HTTP 422 issue locations and codes (without
+messages), or a recognized HTTP 400 body error code. It can be added directly
+to a suite manifest after review. Exit 0 means a draft was created, including
+for a recognized rejection; exit 1 means no usable draft was produced. Both
+input and output are limited to 16 KiB, and existing files are never overwritten.
+The draft is private and can contain normalized alert values; do not publish
+it without reviewing its contents. This mode requires `--in-process` and
+never dispatches orders, requests quotes or sends notifications.
+
 ### Capture a simulated acknowledgement from an archived alert
 
 If you kept the original raw alert but did not save its simulated response, create a standalone acknowledgement using the local ASGI app and no server or API key:
