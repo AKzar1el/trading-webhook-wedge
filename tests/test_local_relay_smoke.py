@@ -57,6 +57,17 @@ class LocalRelaySmokeTests(unittest.TestCase):
             for private in ("private-case-name", "PRIVATE_SYMBOL", "EURUSD", "private-test-key"):
                 self.assertNotIn(private, result.stdout + result.stderr)
 
+            result = self.run_suite(directory, [passing, failing], "--diagnostics")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {
+                "status": "failed", "transport": "local_http", "preflight": "passed",
+                "suite_passed": 1, "suite_failed": 1, "failed_cases": [2],
+                "failure_details": [{"index": 2, "reason": "intent_mismatch", "stage": "simulate",
+                                     "fields": ["symbol"]}],
+            })
+            for private in ("private-case-name", "PRIVATE_SYMBOL", "EURUSD", "private-test-key", "request_id"):
+                self.assertNotIn(private, result.stdout + result.stderr)
+
             result = self.run_suite(directory, [passing, failing], "--junit")
             self.assertEqual(result.returncode, 1, result.stderr)
             report = ET.fromstring(result.stdout)

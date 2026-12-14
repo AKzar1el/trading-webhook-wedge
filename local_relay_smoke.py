@@ -15,7 +15,8 @@ from unittest.mock import patch
 import httpx
 import uvicorn
 
-from relay_rehearsal import _MAX_SUITE_CASES, comparison_junit_report, junit_report
+from relay_rehearsal import (_MAX_SUITE_CASES, comparison_junit_report, junit_report,
+                             redacted_failure_diagnostic)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -59,7 +60,7 @@ def run_rehearsal(port, *args, allow_suite_failure=False, comparison=False, insp
     return json.loads(result.stdout)
 
 
-def summarize_suite(suite):
+def summarize_suite(suite, *, diagnostics=False):
     """Keep case positions, not operator-supplied names, intent or diagnostics."""
     alerts = suite.get("alerts")
     if not isinstance(alerts, list) or not alerts:
@@ -72,8 +73,14 @@ def summarize_suite(suite):
     status = "failed" if failed else "passed"
     if (suite.get("status"), suite.get("passed"), suite.get("failed")) != (status, passed, len(failed)):
         raise RuntimeError("Inconsistent local relay suite counts.")
-    return {"status": status, "transport": "local_http", "preflight": "passed",
-            "suite_passed": passed, "suite_failed": len(failed), "failed_cases": failed}
+    summary = {"status": status, "transport": "local_http", "preflight": "passed",
+               "suite_passed": passed, "suite_failed": len(failed), "failed_cases": failed}
+    if diagnostics:
+        summary["failure_details"] = [
+            {"index": index, **redacted_failure_diagnostic(alerts[index - 1].get("failure_detail"))}
+            for index in failed
+        ]
+    return summary
 
 
 def smoke_junit(summary):
@@ -88,7 +95,7 @@ def smoke_junit(summary):
 
 
 def smoke(suite_file=None, *, comparison_file=None, comparison_paths=None, inspection_files=None,
-          case_files=None):
+          case_files=None, diagnostics=False):
     # A standalone process: never inherit the operator's key or execution settings.
     with patch.dict(os.environ, {
         "WEDGE_API_KEY": token_urlsafe(32),
@@ -164,10 +171,12 @@ def smoke(suite_file=None, *, comparison_file=None, comparison_paths=None, inspe
                                   if case_files is not None else
                                   ["--suite-file", str(Path(suite_file).absolute() if suite_file is not None
                                                        else ROOT / "examples/relay/suite.json")])
+                    if diagnostics:
+                        suite_args.append("--diagnostics")
                     suite = run_rehearsal(
                         port, *suite_args, allow_suite_failure=suite_file is not None or case_files is not None,
                     )
-                    summary = summarize_suite(suite)
+                    summary = summarize_suite(suite, diagnostics=diagnostics)
                     if case_files is not None:
                         if (suite.get("transport") != "local_http" or
                                 summary["suite_passed"] + summary["suite_failed"] != 1):
@@ -206,7 +215,12 @@ def main(argv=None):
                       help="Inspect raw alerts over disposable HTTP (redacted JSON; repeat for a batch).")
     parser.add_argument("--junit", action="store_true",
                         help="Emit a redacted JUnit XML report instead of JSON.")
+    parser.add_argument("--diagnostics", action="store_true",
+                        help="Include redacted failure details in regression suite JSON.")
     args = parser.parse_args(argv)
+    if args.diagnostics and (args.junit or args.compare_manifest is not None or
+                             args.compare_alert_files is not None or args.inspect_alert_file is not None):
+        parser.error("--diagnostics is for regression suite JSON only")
     if args.inspect_alert_file is not None:
         if len(args.inspect_alert_file) > _MAX_SUITE_CASES:
             parser.error(f"--inspect-alert-file accepts at most {_MAX_SUITE_CASES} files")
@@ -215,7 +229,8 @@ def main(argv=None):
     try:
         report = smoke(args.suite_file, comparison_file=args.compare_manifest,
                        comparison_paths=args.compare_alert_files,
-                       inspection_files=args.inspect_alert_file, case_files=args.case_files)
+                       inspection_files=args.inspect_alert_file, case_files=args.case_files,
+                       diagnostics=args.diagnostics)
         if args.inspect_alert_file is not None:
             print(json.dumps(report, indent=2))
             return 0 if report["status"] == "passed" else 1

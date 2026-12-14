@@ -170,6 +170,27 @@ python local_relay_smoke.py --suite-file fixtures/suite.json
 
 The manifest and its relative fixtures follow the same rules as `relay_rehearsal.py --suite-file`. All cases are checked through the actual local HTTP client. The JSON summary reports `suite_passed`, `suite_failed` and one-based `failed_cases` positions in manifest order, without fixture names, alert values, correlation IDs or keys. Exit 0 means every case passed; exit 1 means a mismatch or setup failure. For private fixture diagnostics, use `relay_rehearsal.py --in-process --suite-file fixtures/suite.json`. Neither workflow submits a trade or contacts a quote provider.
 
+To triage a failed regression on the same disposable HTTP transport, add `--diagnostics`:
+
+```bash
+python local_relay_smoke.py --suite-file fixtures/suite.json --diagnostics
+python local_relay_smoke.py --case-files alert.json expected.json --diagnostics
+```
+
+The opt-in JSON `failure_details` list identifies each failed case by its one-based
+index, a stable reason (for example `intent_mismatch`, `unexpected_http_status`,
+`correlation_mismatch`, or `validation_issue_mismatch`), and the `validate` or
+`simulate` stage when known. Unexpected HTTP statuses include the observed status;
+intent mismatches list only known normalized field names. An empty list means no
+case failed. Unknown failures use `rehearsal_failed`. No fixture values, paths,
+request IDs, keys or raw diagnostics are copied into this report. Expected rejections
+remain passes and exit codes are unchanged. Invalid fixture or preflight setup still
+fails without a case report. This flag is for JSON regression reports, not JUnit,
+inspection or migration comparisons. For private suite JSON from an existing local
+server or an in-process run, `relay_rehearsal.py --suite-file ... --diagnostics`
+adds the same structured metadata to failed cases but retains the private fixture
+results; do not share that full report.
+
 To publish redacted case outcomes to a CI test-report collector without managing a server:
 
 ```bash
