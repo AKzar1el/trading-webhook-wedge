@@ -186,6 +186,18 @@ def load_archive_suite(manifest_file):
     return cases
 
 
+def load_archive_case(alert_file, ack_file):
+    """Use a saved acknowledgement as the independent expectation for one alert."""
+    import archive_report
+
+    payload = _read_fixture(alert_file, "Alert")
+    try:
+        expected = archive_report._draft_expectation_bytes(ack_file)
+    except archive_report.RehearsalError as exc:
+        raise RehearsalError(str(exc)) from None
+    return [("case-01", _case_from_bytes(payload, expected))]
+
+
 def _suite_fixture(root, value):
     if not isinstance(value, str) or not value:
         raise RehearsalError("Suite fixture paths must be relative to the suite directory.")
@@ -788,6 +800,8 @@ def main(argv=None):
     parser.add_argument("--expect-file", help="JSON expected normalized intent or HTTP 422 issues.")
     parser.add_argument("--suite-file", help="JSON manifest of named alert/expectation file pairs.")
     parser.add_argument("--archive-manifest", help="Rehearse original alerts against saved simulation or rejection evidence without drafting files.")
+    parser.add_argument("--archive-files", nargs=2, metavar=("ALERT", "ACK"),
+                        help="Rehearse one archived alert and saved acknowledgement without drafting files.")
     parser.add_argument("--case-files", nargs=2, metavar=("ALERT", "EXPECT"),
                         help="Run a single alert/expectation pair with suite reporting, without a manifest.")
     output = parser.add_mutually_exclusive_group()
@@ -808,19 +822,22 @@ def main(argv=None):
     parser.add_argument("--draft-expectation-file", help="Raw alert to turn into a private expectation draft (in-process only).")
     parser.add_argument("--output-file", help="New UTF-8 file (capture or expectation draft mode).")
     args = parser.parse_args(argv)
-    suite_mode = any(value is not None for value in (args.suite_file, args.case_files, args.archive_manifest))
-    if args.archive_manifest is not None:
+    archive_mode = args.archive_manifest is not None or args.archive_files is not None
+    suite_mode = any(value is not None for value in (args.suite_file, args.case_files)) or archive_mode
+    if archive_mode:
+        if args.archive_manifest is not None and args.archive_files is not None:
+            parser.error("--archive-manifest and --archive-files are mutually exclusive")
         if not args.in_process and args.port is None:
-            parser.error("--archive-manifest requires --in-process or an explicit loopback --port")
+            parser.error("Archive rehearsal requires --in-process or an explicit loopback --port")
         if args.preflight or any(value is not None for value in (
                 args.alert_file, args.expect_file, args.suite_file, args.case_files,
                 args.inspect_alert_file, args.compare_alert_files, args.compare_manifest,
                 args.capture_alert_file, args.draft_expectation_file, args.output_file)):
-            parser.error("--archive-manifest cannot be combined with other alert operations")
+            parser.error("Archive rehearsal cannot be combined with other alert operations")
     if args.comparison_csv and not (args.compare_manifest or args.compare_alert_files):
         parser.error("--comparison-csv requires --compare-manifest or --compare-alert-files")
     if args.diagnostics and not suite_mode:
-        parser.error("--diagnostics requires --suite-file, --case-files or --archive-manifest")
+        parser.error("--diagnostics requires a suite, case or archive rehearsal")
     if args.case_files is not None:
         if args.preflight or any(value is not None for value in (
                 args.alert_file, args.expect_file, args.suite_file, args.inspect_alert_file,
@@ -841,7 +858,7 @@ def main(argv=None):
     if args.check_framing and not args.preflight:
         parser.error("--check-framing requires --preflight")
     if args.junit and not (suite_mode or args.compare_manifest or args.compare_alert_files):
-        parser.error("--junit requires --suite-file, --case-files, --archive-manifest, --compare-manifest or --compare-alert-files")
+        parser.error("--junit requires a suite, case, archive or comparison rehearsal")
     if args.preflight and any(value is not None for value in (
             args.alert_file, args.expect_file, args.suite_file, args.capture_alert_file,
             args.inspect_alert_file, args.compare_alert_files, args.output_file)):
@@ -983,6 +1000,7 @@ def main(argv=None):
                 raise RehearsalError("Cannot create new acknowledgement file.") from None
             return 0
         cases = (load_archive_suite(args.archive_manifest) if args.archive_manifest is not None else
+                 load_archive_case(*args.archive_files) if args.archive_files is not None else
                  [("single-case", load_custom_case(*args.case_files))] if args.case_files is not None else
                  load_suite(args.suite_file) if args.suite_file is not None else
                  (load_custom_case(args.alert_file, args.expect_file),) if args.alert_file else _CASES)
@@ -995,11 +1013,11 @@ def main(argv=None):
             with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=5.0,
                               follow_redirects=False, trust_env=False) as client:
                 key = os.getenv("WEDGE_API_KEY", "")
-                if args.archive_manifest is not None and preflight(client, key)["status"] != "passed":
+                if archive_mode and preflight(client, key)["status"] != "passed":
                     raise RehearsalError("Archive rehearsal requires both adapters in simulation mode.")
                 report = (rehearse_suite(client, key, cases, diagnostics=args.diagnostics) if suite_mode else
                           {"status": "passed", "alerts": rehearse(client, key, cases)})
-            if args.case_files is not None or args.archive_manifest is not None:
+            if args.case_files is not None or archive_mode:
                 report["transport"] = "local_http"
     except RehearsalError as exc:
         if args.junit:
