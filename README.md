@@ -841,6 +841,27 @@ python reconciliation_report.py ack.json --simulation-file simulation.json
 
 Both files are read locally; the comparison itself never calls an endpoint. The report adds `context_comparison` with status `matched` or `mismatched` and a list of differing fields (symbol, action, requested volume and magic number). Exit 2 indicates valid files with mismatching context; exit 1 indicates an unreadable or invalid file. Both saved MT5 acknowledgement shapes and simulated evidence must contain normalized symbols satisfying the ingress symbol rules and renderable UTF-8 JSON, including omitted metadata. Malformed evidence is invalid rather than a match or validation drift in an archive report. Exit 0 with matching context confirms only that the four reported fields agree, not that the records describe the same order, that execution occurred, or that a retry is safe. Continue to reconcile with original alert timestamps and terminal or broker records.
 
+For incident archives containing saved MT5 acknowledgements and optional saved simulation
+responses (but not necessarily the original raw alerts), review them together offline:
+
+```bash
+python reconciliation_report.py --manifest examples/archive/mt5-reconciliation-review.json
+```
+
+The synthetic example exits 3: one comparison matches and one has no independent
+simulation. Use a private manifest directory with 1 to 32 entries, each containing
+`ack` and `simulation` paths relative to that directory, or explicit JSON null
+for an absent simulation. The manifest is limited to 16 KiB and each evidence
+file to 64 KiB. Invalid evidence is reported by case index and side without
+preventing review of later cases. The report omits paths, symbol and volume
+values, tickets, magic numbers and broker text; it retains acknowledgement
+status, comparison status, differing field names and the review requirement.
+Exit 1 indicates invalid evidence or manifest, exit 2 a mismatch without invalid
+evidence, and exit 3 valid evidence still requiring reconciliation (even if
+every comparison matches). No batch result establishes execution or authorizes
+retry. Review the original private records; no network or adapter calls occur.
+The existing single-pair command and exit codes are unchanged.
+
 The generated OpenAPI contract at `/openapi.json` (interactive documentation at `/docs`) describes webhook authentication, ingress errors and adapter failures. The request schema includes example payloads for both engines. Use examples only in a simulation-only environment; the examples do not override the server's execution settings. Its HTTP 200 acknowledgement schema describes six typed variants, identified by `status` and `platform`: two simulated variants, Solana quote-only, and MT5 full, partial and unknown outcomes. HTTP 200 is an acknowledgement, not necessarily a confirmed execution: inspect the response `status`, especially `partially_executed` and `execution_unknown`, before deciding whether to submit another order.
 
 The quote-only schema describes the validated input and output mints, decimal-string raw amounts, exact-input swap mode and slippage while retaining additional provider metadata. MT5 partial and unknown variants expose the original request context for reconciliation; an unknown outcome has no confirmed fill or ticket. Existing JSON responses are unchanged. The MT5 ticket remains an unsigned 64-bit JSON integer, so clients that use JavaScript numbers should use a lossless parser for large tickets. The typed schemas document existing responses without introducing response validation after an order might have been submitted.

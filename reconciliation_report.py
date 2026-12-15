@@ -124,18 +124,75 @@ def report_from_bytes(raw, simulation_raw=None):
     return result
 
 
+def _read_file(path):
+    with Path(path).open("rb") as file:
+        return file.read(MAX_BYTES + 1)
+
+
+def report_from_manifest(manifest_file):
+    """Review saved MT5 evidence in order without revealing intent values."""
+    from relay_rehearsal import RehearsalError, _MAX_SUITE_CASES, _read_fixture, _suite_fixture
+
+    try:
+        path = Path(manifest_file).resolve(strict=True)
+        entries = _read_acknowledgement(_read_fixture(path, "Manifest"))
+    except (OSError, ValueError, RuntimeError):
+        raise ReportError("Manifest must be readable, unambiguous UTF-8 JSON (up to 16 KiB).") from None
+    if not isinstance(entries, list) or not 1 <= len(entries) <= _MAX_SUITE_CASES:
+        raise ReportError(f"Manifest must contain 1 to {_MAX_SUITE_CASES} cases.")
+    if any(not isinstance(entry, dict) or set(entry) != {"ack", "simulation"} for entry in entries):
+        raise ReportError("Each manifest case requires ack and simulation (null when missing).")
+
+    counts = dict.fromkeys(("matched", "mismatched", "not_compared", "invalid"), 0)
+    cases = []
+    for index, entry in enumerate(entries, 1):
+        case = {"index": index, "acknowledgement_status": None,
+                "mismatched_fields": None, "reconciliation_required": True}
+        side = "ack"
+        try:
+            raw = _read_file(_suite_fixture(path.parent, entry["ack"]))
+            report = report_from_bytes(raw)
+            case["acknowledgement_status"] = report["status"]
+            if entry["simulation"] is None:
+                case["status"] = "not_compared"
+            else:
+                side = "simulation"
+                simulation = _simulation_context(_read_file(_suite_fixture(path.parent, entry["simulation"])))
+                mismatches = [field for field in _CONTEXT_FIELDS if report[field] != simulation[field]]
+                case.update(status="mismatched" if mismatches else "matched", mismatched_fields=mismatches)
+        except (OSError, ValueError, RehearsalError):
+            case.update(status="invalid", invalid_side=side)
+        counts[case["status"]] += 1
+        cases.append(case)
+    status = "invalid" if counts["invalid"] else "mismatched" if counts["mismatched"] else "needs_review"
+    return {
+        "source": "saved_acknowledgements_unverified",
+        "status": status,
+        "counts": counts,
+        "cases": cases,
+        "note": "All cases require review, even matching intent. Compare original alert and terminal or broker "
+                "records; saved evidence does not establish execution or authorize retry.",
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("ack_file", help="Saved HTTP 200 acknowledgement JSON body.")
+    parser.add_argument("ack_file", nargs="?", help="Saved HTTP 200 acknowledgement JSON body.")
     parser.add_argument("--simulation-file", help="Saved MT5 simulated acknowledgement JSON body.")
+    parser.add_argument("--manifest", help="Review saved MT5 reconciliation and optional simulation pairs as redacted JSON.")
     args = parser.parse_args(argv)
+    if args.manifest is not None:
+        if args.ack_file is not None or args.simulation_file is not None:
+            parser.error("--manifest cannot be combined with acknowledgement files.")
+    elif args.ack_file is None:
+        parser.error("Provide an acknowledgement file or --manifest.")
     try:
-        with Path(args.ack_file).open("rb") as file:
-            raw = file.read(MAX_BYTES + 1)
-        simulation_raw = None
-        if args.simulation_file is not None:
-            with Path(args.simulation_file).open("rb") as file:
-                simulation_raw = file.read(MAX_BYTES + 1)
+        if args.manifest is not None:
+            report = report_from_manifest(args.manifest)
+            print(json.dumps(report, indent=2, allow_nan=False))
+            return {"invalid": 1, "mismatched": 2, "needs_review": 3}[report["status"]]
+        raw = _read_file(args.ack_file)
+        simulation_raw = _read_file(args.simulation_file) if args.simulation_file is not None else None
         report = report_from_bytes(raw, simulation_raw)
     except (OSError, ValueError) as exc:
         message = str(exc) if isinstance(exc, ReportError) else "Cannot read acknowledgement file."
