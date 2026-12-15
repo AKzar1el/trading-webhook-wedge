@@ -33,6 +33,70 @@ def simulated_acknowledgement():
 
 
 class ReconciliationReportTests(unittest.TestCase):
+    def test_batch_review_is_redacted_and_preserves_every_outcome(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "private-unknown.json").write_bytes(encode(acknowledgement()))
+            (root / "partial.json").write_bytes(encode(acknowledgement("partially_executed")))
+            simulation = simulated_acknowledgement()
+            (root / "sim.json").write_bytes(encode(simulation))
+            simulation["details"]["symbol"] = "GBPUSD"
+            (root / "different.json").write_bytes(encode(simulation))
+            manifest = root / "manifest.json"
+            entries = [
+                {"ack": "private-unknown.json", "simulation": "sim.json"},
+                {"ack": "partial.json", "simulation": "different.json"},
+                {"ack": "partial.json", "simulation": None},
+                {"ack": "private-unknown.json", "simulation": "missing.json"},
+                {"ack": "../outside.json", "simulation": None},
+            ]
+            for size, exit_code, status in ((1, 3, "needs_review"), (2, 2, "mismatched"),
+                                             (3, 2, "mismatched"), (5, 1, "invalid")):
+                manifest.write_bytes(encode(entries[:size]))
+                output, error = io.StringIO(), io.StringIO()
+                with redirect_stdout(output), redirect_stderr(error):
+                    self.assertEqual(main(["--manifest", str(manifest)]), exit_code)
+                self.assertEqual(error.getvalue(), "")
+                report = json.loads(output.getvalue())
+                self.assertEqual(report["status"], status)
+                self.assertEqual(len(report["cases"]), size)
+                self.assertEqual(report["cases"][0], {
+                    "index": 1, "acknowledgement_status": "execution_unknown",
+                    "status": "matched", "mismatched_fields": [],
+                    "reconciliation_required": True,
+                })
+                for secret in ("EURUSD", "GBPUSD", "private-unknown", "9223372036854775807",
+                               "18446744073709551615", "private simulation comment"):
+                    self.assertNotIn(secret, output.getvalue())
+                if size >= 2:
+                    self.assertEqual(report["cases"][1]["mismatched_fields"], ["symbol"])
+                if size >= 3:
+                    self.assertEqual(report["cases"][2]["status"], "not_compared")
+                    self.assertIsNone(report["cases"][2]["mismatched_fields"])
+                if size == 5:
+                    self.assertEqual(report["counts"], {
+                        "matched": 1, "mismatched": 1, "not_compared": 1, "invalid": 2,
+                    })
+                    self.assertEqual(report["cases"][3]["invalid_side"], "simulation")
+                    self.assertEqual(report["cases"][4]["invalid_side"], "ack")
+                    self.assertTrue(all(case["reconciliation_required"] for case in report["cases"]))
+
+    def test_batch_manifest_rejects_bad_structure_and_combined_modes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "manifest.json"
+            for raw in (b"[]", b'[{"ack":"a","ack":"b","simulation":null}]',
+                        b'[{"ack":"a"}]', b" " * 16385,
+                        encode([{"ack": "a", "simulation": None}] * 33)):
+                manifest.write_bytes(raw)
+                output, error = io.StringIO(), io.StringIO()
+                with redirect_stdout(output), redirect_stderr(error):
+                    self.assertEqual(main(["--manifest", str(manifest)]), 1)
+                self.assertEqual(output.getvalue(), "")
+                self.assertNotIn(str(manifest), error.getvalue())
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                main(["--manifest", str(manifest), "ack.json"])
+            self.assertEqual(exc.exception.code, 2)
+
     def test_partial_report_preserves_identifiers(self):
         report = report_from_bytes(encode(acknowledgement("partially_executed")))
         self.assertEqual(report["source"], "saved_acknowledgement_unverified")
