@@ -16,7 +16,8 @@ import httpx
 import uvicorn
 
 from relay_rehearsal import (_MAX_SUITE_CASES, comparison_junit_report, junit_report,
-                             redacted_failure_diagnostic, write_comparison_csv)
+                             redacted_failure_diagnostic, write_comparison_csv,
+                             write_inspection_csv)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -235,11 +236,15 @@ def main(argv=None):
                         help="Emit a redacted JUnit XML report instead of JSON.")
     output.add_argument("--comparison-csv", action="store_true",
                         help="Emit redacted migration comparison rows as CSV.")
+    output.add_argument("--inspect-csv", action="store_true",
+                        help="Emit redacted raw-alert inspection rows as CSV.")
     parser.add_argument("--diagnostics", action="store_true",
                         help="Include redacted failure details in regression suite JSON or JUnit.")
     args = parser.parse_args(argv)
     if args.comparison_csv and not (args.compare_manifest or args.compare_alert_files):
         parser.error("--comparison-csv requires --compare-manifest or --compare-alert-files")
+    if args.inspect_csv and args.inspect_alert_file is None:
+        parser.error("--inspect-csv requires --inspect-alert-file")
     if args.preflight_only and (args.junit or args.diagnostics):
         parser.error("--preflight-only emits preflight JSON; it does not support --junit or --diagnostics")
     if args.diagnostics and (args.compare_manifest is not None or
@@ -257,7 +262,10 @@ def main(argv=None):
                        archive_manifest=args.archive_manifest, archive_files=args.archive_files,
                        diagnostics=args.diagnostics, preflight_only=args.preflight_only)
         if args.inspect_alert_file is not None:
-            print(json.dumps(report, indent=2))
+            if args.inspect_csv:
+                write_inspection_csv(report, sys.stdout)
+            else:
+                print(json.dumps(report, indent=2))
             return 0 if report["status"] == "passed" else 1
         if args.compare_manifest is not None or args.compare_alert_files is not None:
             if args.comparison_csv:

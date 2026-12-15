@@ -283,6 +283,23 @@ An HTTP 200 response counts as simulated only if its acknowledgement satisfies
 the archived MT5 or Solana acknowledgement contract. Malformed acknowledgements
 are inspection failures, not valid intent for migration comparisons.
 
+For spreadsheet-based intake triage, export the same redacted inspection rows:
+
+```bash
+python relay_rehearsal.py --in-process --inspect-alert-file alert-a.json --inspect-alert-file alert-b.json --inspect-csv > intake.csv
+python local_relay_smoke.py --inspect-alert-file examples/relay/mt5-normalized.json --inspect-alert-file examples/relay/duplicate-member.json --inspect-csv > intake-http.csv
+```
+
+Each row contains the one-based input index, outcome, HTTP status, platform, stable
+reason, issue count and recognized field names (semicolon-separated); absent values
+are empty. No paths, raw alert values, credentials, correlation IDs or private
+diagnostics are exported. The second example intentionally exits 1 with one
+simulated and one rejected alert. Exit 0 means every alert simulated; exit 1 means
+review or setup failure. A setup failure produces no CSV, so check the exit code.
+For a trusted existing loopback server, `--port` with `--inspect-csv` also requires
+successful simulation preflight. This is inspection, not an independent regression
+expectation or evidence of execution readiness.
+
 To compare an old and revised relay template without creating expectation or acknowledgement files, run:
 
 ```bash
