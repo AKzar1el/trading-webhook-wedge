@@ -855,6 +855,14 @@ python quote_report.py quote.json simulation.json
 
 The report checks both acknowledgement shapes and the quote's internal exact-input and minimum-output constraints, then compares input mint, output mint, raw input amount and slippage basis points. It retains quoted and minimum output amounts as decimal strings (including full unsigned 64-bit values), omits provider metadata and free-text comments, and identifies the source as unverified. Exit 0 means matching reported intent, exit 2 means valid but differing intent (with differing field names), and exit 1 means invalid or unreadable input. Quote files are limited to 2 MiB and simulation files to 64 KiB, both unambiguous UTF-8 JSON. This command uses only local files: it does not fetch a quote, call a webhook, use a wallet or establish authenticity, liquidity, current pricing, or execution. It does not authorize any transaction.
 
+If the independent simulation acknowledgement was not saved, inspect the quote alone explicitly:
+
+```bash
+python quote_report.py examples/archive/solana-quote.json --inspect-only
+```
+
+This example uses a fabricated quote, not market data. The command applies the same saved-quote size, JSON, mint, exact-input and minimum-output checks without reading or generating a simulation. The result marks `context_comparison.status` as `not_compared` and `mismatched_fields` as `null`; exit 0 means only that the quote passed its internal checks, not that it matched an independently recorded alert or simulation. Invalid evidence exits 1. Omitting both the simulation file and `--inspect-only`, or supplying both, is a usage error (exit 2). Recover independent evidence for a comparison; do not treat an inspection as authorization to submit or retry anything.
+
 HTTP 422 validation responses use a `detail` array of issues, each with a `loc` path (field names or numeric positions), a `msg` message and a `type` error code. This contract covers malformed JSON, invalid payloads and duplicate JSON members. Validation errors identify known fields but do not echo submitted values or unknown field names. Multiple unknown fields produce one body-level `extra_forbidden` error.
 
 Webhook authentication is checked before reading the request body. Missing, invalid or repeated keys return HTTP 403 (HTTP 503 if authentication is not configured), even for malformed, oversized or stalled uploads. Authenticated webhook POST bodies are limited to 16 KiB (16,384 bytes). Larger requests return HTTP 413 before JSON parsing or adapter dispatch. The limit counts actual bytes received, including streamed requests without a Content-Length header. The entire body must arrive within ten seconds of the application starting to read it; slow or stalled uploads return HTTP 408 before dispatch. This deadline does not limit order execution or notification delivery. Configure equivalent request-size and timeout limits at the reverse proxy for defense in depth.

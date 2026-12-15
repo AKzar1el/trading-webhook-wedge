@@ -108,3 +108,41 @@ class QuoteReportTests(unittest.TestCase):
                 self.assertEqual(main([str(quote_path), str(simulation_path)]), 1)
             self.assertEqual(output.getvalue(), "")
             self.assertNotIn("private-invalid-value", error.getvalue())
+
+    def test_explicit_quote_only_inspection_without_saved_simulation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "quote.json"
+            raw = encode(quoted())
+            path.write_bytes(raw)
+            output, error = io.StringIO(), io.StringIO()
+            with patch("solana_executor.httpx.AsyncClient", side_effect=AssertionError("network prohibited")), \
+                    redirect_stdout(output), redirect_stderr(error):
+                self.assertEqual(main([str(path), "--inspect-only"]), 0)
+            report = json.loads(output.getvalue())
+            self.assertEqual(report["source"], "saved_acknowledgement_unverified")
+            self.assertEqual(report["context_comparison"], {
+                "status": "not_compared", "mismatched_fields": None,
+            })
+            self.assertEqual(report["quoted_out_amount"], str(2**64 - 1))
+            self.assertEqual(report["minimum_out_amount"], str((2**64 - 1) * 9887 // 10000))
+            self.assertNotIn("private", output.getvalue())
+            self.assertEqual(error.getvalue(), "")
+            self.assertEqual(path.read_bytes(), raw)
+
+    def test_inspection_requires_explicit_mode_and_valid_quote(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "quote.json"
+            path.write_bytes(encode(quoted()))
+            for args in ([str(path)], [str(path), str(path), "--inspect-only"]):
+                with self.subTest(args=args), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as exc:
+                        main(args)
+                    self.assertEqual(exc.exception.code, 2)
+            body = quoted()
+            body["details"]["quote"]["otherAmountThreshold"] = "1"
+            path.write_bytes(encode(body))
+            output, error = io.StringIO(), io.StringIO()
+            with redirect_stdout(output), redirect_stderr(error):
+                self.assertEqual(main([str(path), "--inspect-only"]), 1)
+            self.assertEqual(output.getvalue(), "")
+            self.assertNotIn("private", error.getvalue())
