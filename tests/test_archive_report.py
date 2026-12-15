@@ -218,6 +218,16 @@ class ArchiveReportTests(unittest.TestCase):
                     self.assertNotIn("private", output)
                     self.assertNotIn(TOKEN, output)
 
+    def test_malformed_mt5_symbols_are_invalid_evidence_not_validation_drift(self):
+        for saved in (simulated_ack("MT5"), mt5_ack(), mt5_ack("partially_executed")):
+            saved["details"]["symbol"] = "EUR\u202eUSD"
+            for alert in (MT5_ALERT, b'{"engine":"mt5","symbol":"EUR\\u202eUSD","action":"buy","volume":1}'):
+                with self.subTest(status=saved["status"], alert=alert):
+                    code, output, error = self.run_report(alert, saved, "--detect-validation-drift")
+                    self.assertEqual((code, output), (1, ""))
+                    self.assertIn("Archive report failed:", error)
+                    self.assertNotIn("EUR", error)
+
     def test_validation_drift_keeps_invalid_evidence_and_existing_matches_distinct(self):
         invalid = quote_ack()
         invalid["details"]["quote"]["otherAmountThreshold"] = "1"

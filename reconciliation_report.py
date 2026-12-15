@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from json_limits import decode_json_wire_text, exceeds_json_depth, exceeds_json_integer_digits
+from mt5_symbol import is_valid_mt5_symbol
 
 
 MAX_BYTES = 64 * 1024
@@ -47,6 +48,8 @@ def _read_acknowledgement(raw):
         if exceeds_json_depth(text, 64) or exceeds_json_integer_digits(text, 640):
             raise ValueError("JSON limit exceeded")
         body = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+        # A saved acknowledgement must be renderable even in omitted metadata.
+        json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except (ValueError, RecursionError):
         raise ReportError("Acknowledgement must contain unambiguous UTF-8 JSON.") from None
     return body
@@ -54,15 +57,11 @@ def _read_acknowledgement(raw):
 
 def _validate_context(details):
     symbol = details["symbol"]
-    if (not isinstance(symbol, str) or not symbol.strip() or symbol != symbol.strip()
+    if (not is_valid_mt5_symbol(symbol) or symbol != symbol.strip()
             or details["action"] not in ("buy", "sell")
             or not _positive_number(details["requested_volume"])
             or not _valid_magic(details["magic_number"])):
         raise ReportError("Invalid reconciliation context.")
-    try:
-        symbol.encode("utf-8")
-    except UnicodeError:
-        raise ReportError("Invalid reconciliation context.") from None
 
 
 def _simulation_context(raw):

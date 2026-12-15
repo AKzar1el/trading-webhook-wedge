@@ -74,6 +74,43 @@ class ReconciliationReportTests(unittest.TestCase):
             with self.subTest(raw=raw[:32]), self.assertRaises(ReportError):
                 report_from_bytes(raw)
 
+    def test_saved_mt5_context_rejects_symbols_ingress_cannot_accept(self):
+        for symbol in ("EUR\nUSD", "EUR\x00USD", "EUR\u2028USD", "EUR\u202eUSD",
+                       "EUR\ud800USD", "X" * 129, " EURUSD", "EURUSD "):
+            for status in ("execution_unknown", "partially_executed"):
+                with self.subTest(symbol=repr(symbol), status=status):
+                    ack = acknowledgement(status)
+                    simulation = simulated_acknowledgement()
+                    ack["details"]["symbol"] = symbol
+                    simulation["details"]["symbol"] = symbol
+                    with self.assertRaises(ReportError):
+                        report_from_bytes(encode(ack), encode(simulation))
+                    with self.assertRaises(ReportError):
+                        report_from_bytes(encode(acknowledgement(status)), encode(simulation))
+
+    def test_valid_normalized_unicode_and_broker_symbols_still_match(self):
+        for symbol in ("EURUSD.pro", "Index Cash", "\u00c9URO", "X" * 128):
+            with self.subTest(symbol=symbol):
+                ack = acknowledgement()
+                simulation = simulated_acknowledgement()
+                ack["details"]["symbol"] = symbol
+                simulation["details"]["symbol"] = symbol
+                report = report_from_bytes(encode(ack), encode(simulation))
+                self.assertEqual(report["context_comparison"]["status"], "matched")
+                self.assertTrue(report["reconciliation_required"])
+
+    def test_saved_acknowledgements_reject_unrenderable_omitted_metadata(self):
+        for status, field in (("execution_unknown", "message"), ("partially_executed", "comment")):
+            with self.subTest(status=status):
+                ack = acknowledgement(status)
+                ack["details"][field] = "\ud800"
+                with self.assertRaises(ReportError):
+                    report_from_bytes(encode(ack))
+        simulation = simulated_acknowledgement()
+        simulation["details"]["comment"] = "\ud800"
+        with self.assertRaises(ReportError):
+            report_from_bytes(encode(acknowledgement()), encode(simulation))
+
     def test_cli_writes_only_report_and_redacts_errors(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "ack.json"
