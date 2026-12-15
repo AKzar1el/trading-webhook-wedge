@@ -1,3 +1,4 @@
+import csv
 import io
 import json
 import os
@@ -143,9 +144,9 @@ class RelayInspectionTests(unittest.TestCase):
             body.write_bytes(b'\xff')
             original = {p.name: p.read_bytes() for p in root.iterdir()}
 
-            def run(paths):
+            def run(paths, *, as_csv=False):
                 stdout, stderr = io.StringIO(), io.StringIO()
-                args = ["--in-process", "--inspect-summary"]
+                args = ["--in-process", "--inspect-csv" if as_csv else "--inspect-summary"]
                 for path in paths:
                     args.extend(("--inspect-alert-file", str(path)))
                 with patch.object(webhook, "execute_mt5_order") as mt5, \
@@ -163,7 +164,8 @@ class RelayInspectionTests(unittest.TestCase):
                 for private in ("PRIVATE-SYMBOL", "12345", "private-valid", "private-invalid",
                                 "private-body", "private-missing", "request_id", "details"):
                     self.assertNotIn(private, stdout.getvalue())
-                return code, json.loads(stdout.getvalue())
+                return code, (list(csv.DictReader(io.StringIO(stdout.getvalue())))
+                              if as_csv else json.loads(stdout.getvalue()))
 
             code, report = run([valid, invalid, body, missing])
             self.assertEqual(code, 1)
@@ -182,6 +184,20 @@ class RelayInspectionTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual((report["status"], report["simulated"], len(report["alerts"])),
                              ("passed", 1, 1))
+            code, rows = run([valid, invalid, body, missing], as_csv=True)
+            self.assertEqual(code, 1)
+            self.assertEqual(rows, [
+                dict(index="1", status="simulated", http_status="200", platform="MT5",
+                     reason="", issue_count="", fields=""),
+                dict(index="2", status="rejected", http_status="422", platform="",
+                     reason="validation_rejected", issue_count="1", fields="volume"),
+                dict(index="3", status="rejected", http_status="400", platform="",
+                     reason="invalid_utf8", issue_count="", fields=""),
+                dict(index="4", status="failed", http_status="", platform="",
+                     reason="inspection_failed", issue_count="", fields=""),
+            ])
+            code, rows = run([valid], as_csv=True)
+            self.assertEqual((code, len(rows), rows[0]["status"]), (0, 1, "simulated"))
 
     def test_loopback_inspection_refuses_unsimulated_preflight(self):
         stdout, stderr = io.StringIO(), io.StringIO()
@@ -206,6 +222,9 @@ class RelayInspectionTests(unittest.TestCase):
             self.assertEqual((code, output), (1, ""))
             self.assertIn("Alert file must contain", error)
         for args in (
+            ["--in-process", "--inspect-csv"],
+            ["--inspect-csv", "--inspect-alert-file", "alert.json"],
+            ["--in-process", "--inspect-csv", "--inspect-alert-file", "alert.json", "--junit"],
             ["--in-process", "--inspect-summary"],
             ["--inspect-summary", "--inspect-alert-file", "alert.json"],
             ["--inspect-alert-file", "alert.json"],

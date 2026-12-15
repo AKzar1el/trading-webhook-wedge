@@ -585,6 +585,17 @@ def inspection_summary(report):
             "alerts": alerts}
 
 
+def write_inspection_csv(report, stream):
+    """Export the redacted inspection projection, not private fixture results."""
+    columns = ("index", "status", "http_status", "platform", "reason", "issue_count", "fields")
+    writer = csv.DictWriter(stream, fieldnames=columns, lineterminator="\n")
+    writer.writeheader()
+    for alert in report["alerts"]:
+        row = {field: alert.get(field) for field in columns}
+        row["fields"] = ";".join(alert.get("fields", []))
+        writer.writerow(row)
+
+
 def compare_alerts(client, key, alert_files):
     """Compare two valid alerts using the current normalized simulation intent."""
     report = inspect_batch(client, key, alert_files)
@@ -809,6 +820,8 @@ def main(argv=None):
                         help="Emit a redacted JUnit XML report (suite or comparison).")
     output.add_argument("--comparison-csv", action="store_true",
                         help="Emit redacted migration comparison rows as CSV.")
+    output.add_argument("--inspect-csv", action="store_true",
+                        help="Emit redacted raw-alert inspection rows as CSV.")
     parser.add_argument("--diagnostics", action="store_true",
                         help="Include stable failure categories in suite JSON or redacted JUnit.")
     parser.add_argument("--inspect-alert-file", action="append",
@@ -851,8 +864,8 @@ def main(argv=None):
                 args.alert_file, args.expect_file, args.suite_file, args.inspect_alert_file,
                 args.compare_alert_files, args.compare_manifest, args.capture_alert_file)):
             parser.error("--draft-expectation-file cannot be combined with other alert operations")
-    if args.inspect_summary and args.inspect_alert_file is None:
-        parser.error("--inspect-summary requires --inspect-alert-file")
+    if (args.inspect_summary or args.inspect_csv) and args.inspect_alert_file is None:
+        parser.error("Inspection output requires --inspect-alert-file")
     if args.check_auth and not args.preflight:
         parser.error("--check-auth requires --preflight")
     if args.check_framing and not args.preflight:
@@ -879,8 +892,8 @@ def main(argv=None):
     if args.inspect_alert_file is not None:
         if len(args.inspect_alert_file) > _MAX_SUITE_CASES:
             parser.error(f"--inspect-alert-file accepts at most {_MAX_SUITE_CASES} files")
-        if not args.in_process and not (args.inspect_summary and args.port is not None):
-            parser.error("--inspect-alert-file requires --in-process or --inspect-summary with an explicit loopback --port")
+        if not args.in_process and not ((args.inspect_summary or args.inspect_csv) and args.port is not None):
+            parser.error("--inspect-alert-file requires --in-process or redacted output with an explicit loopback --port")
         if any(value is not None for value in (args.alert_file, args.expect_file,
                 args.suite_file, args.capture_alert_file, args.output_file)):
             parser.error("--inspect-alert-file cannot be combined with rehearsal or capture fixtures")
@@ -961,7 +974,7 @@ def main(argv=None):
                         raise RehearsalError("Inspection requires both adapters in simulation mode.")
                     report = inspection_summary(inspect_batch(client, key, args.inspect_alert_file))
                 report["transport"] = "local_http"
-            elif args.inspect_summary:
+            elif args.inspect_summary or args.inspect_csv:
                 with _in_process_client() as (client, key):
                     report = inspection_summary(inspect_batch(client, key, args.inspect_alert_file))
             elif len(args.inspect_alert_file) == 1:
@@ -973,7 +986,10 @@ def main(argv=None):
                     report = inspect_batch(client, key, args.inspect_alert_file)
             if args.in_process:
                 report["transport"] = "in_process"
-            print(json.dumps(report, indent=2, allow_nan=False))
+            if args.inspect_csv:
+                write_inspection_csv(report, sys.stdout)
+            else:
+                print(json.dumps(report, indent=2, allow_nan=False))
             return 0 if report["status"] in ("simulated", "passed") else 1
         if args.draft_expectation_file is not None:
             payload = _read_fixture(args.draft_expectation_file, "Alert")

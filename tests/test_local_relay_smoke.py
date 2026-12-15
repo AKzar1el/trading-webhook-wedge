@@ -258,8 +258,10 @@ class LocalRelaySmokeTests(unittest.TestCase):
             invalid_body.write_bytes(b'\xff')
             original = {p.name: p.read_bytes() for p in root.iterdir()}
 
-            def run(paths):
+            def run(paths, *, as_csv=False):
                 args = [sys.executable, "-B", str(ROOT / "local_relay_smoke.py")]
+                if as_csv:
+                    args.append("--inspect-csv")
                 for path in paths:
                     args.extend(("--inspect-alert-file", path.name))
                 result = subprocess.run(
@@ -296,6 +298,18 @@ class LocalRelaySmokeTests(unittest.TestCase):
                     {"index": 4, "status": "simulated", "http_status": 200, "platform": "MT5"},
                 ],
             })
+
+            result = run([rejected, root / "private-missing.json", invalid_body, valid], as_csv=True)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            rows = list(csv.DictReader(io.StringIO(result.stdout)))
+            self.assertEqual([(r["index"], r["status"], r["reason"], r["fields"]) for r in rows],
+                             [("1", "rejected", "validation_rejected", "volume"),
+                              ("2", "failed", "inspection_failed", ""),
+                              ("3", "rejected", "invalid_utf8", ""),
+                              ("4", "simulated", "", "")])
+            result = run([valid], as_csv=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(list(csv.DictReader(io.StringIO(result.stdout)))[0]["platform"], "MT5")
 
     def test_disposable_http_direct_pair_without_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
