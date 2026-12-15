@@ -863,6 +863,43 @@ python quote_report.py examples/archive/solana-quote.json --inspect-only
 
 This example uses a fabricated quote, not market data. The command applies the same saved-quote size, JSON, mint, exact-input and minimum-output checks without reading or generating a simulation. The result marks `context_comparison.status` as `not_compared` and `mismatched_fields` as `null`; exit 0 means only that the quote passed its internal checks, not that it matched an independently recorded alert or simulation. Invalid evidence exits 1. Omitting both the simulation file and `--inspect-only`, or supplying both, is a usage error (exit 2). Recover independent evidence for a comparison; do not treat an inspection as authorization to submit or retry anything.
 
+For several saved quotes with or without independent simulation acknowledgements, run a redacted batch review:
+
+```bash
+python quote_report.py --manifest examples/archive/quote-review.json
+```
+
+The synthetic example intentionally exits 3: one comparison matches and one quote
+passes its internal checks without independent simulation evidence. The two rows
+reuse the same fabricated quote to demonstrate the two review paths. For your own
+private evidence, create a manifest like this:
+
+```json
+[
+  {"quote":"quote-a.json","simulation":"simulation-a.json"},
+  {"quote":"quote-b.json","simulation":null}
+]
+```
+
+Use 1 to 32 cases in an unambiguous UTF-8 JSON manifest of at most 16 KiB.
+Each quote and simulation path must be relative to and resolve inside the
+manifest directory; use explicit `null` only if no independent simulation was
+recorded. The existing per-acknowledgement size and validation limits apply.
+The report contains counts and one-based case indices, comparison status,
+changed normalized field names, and the affected evidence side for invalid
+records. It omits paths, mints, amounts, provider metadata, and free text from
+the saved records. Invalid cases do not prevent review of later cases.
+
+Exit 0 means every comparison matched; exit 1 means invalid evidence or manifest;
+exit 2 means mismatched intent without invalid evidence; exit 3 means at least
+one internally valid quote was not compared, without invalid or mismatched
+evidence. Retain the report on nonzero exits; use the corresponding private
+single-record command to inspect details. An invalid manifest emits a redacted
+error instead of a case report. This mode cannot be combined with positional
+files or `--inspect-only`. No files are modified, no quotes are requested, and
+no comparison establishes authenticity, liquidity, current pricing, execution,
+or permission to submit or retry a transaction.
+
 HTTP 422 validation responses use a `detail` array of issues, each with a `loc` path (field names or numeric positions), a `msg` message and a `type` error code. This contract covers malformed JSON, invalid payloads and duplicate JSON members. Validation errors identify known fields but do not echo submitted values or unknown field names. Multiple unknown fields produce one body-level `extra_forbidden` error.
 
 Webhook authentication is checked before reading the request body. Missing, invalid or repeated keys return HTTP 403 (HTTP 503 if authentication is not configured), even for malformed, oversized or stalled uploads. Authenticated webhook POST bodies are limited to 16 KiB (16,384 bytes). Larger requests return HTTP 413 before JSON parsing or adapter dispatch. The limit counts actual bytes received, including streamed requests without a Content-Length header. The entire body must arrive within ten seconds of the application starting to read it; slow or stalled uploads return HTTP 408 before dispatch. This deadline does not limit order execution or notification delivery. Configure equivalent request-size and timeout limits at the reverse proxy for defense in depth.

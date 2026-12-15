@@ -146,3 +146,90 @@ class QuoteReportTests(unittest.TestCase):
                 self.assertEqual(main([str(path), "--inspect-only"]), 1)
             self.assertEqual(output.getvalue(), "")
             self.assertNotIn("private", error.getvalue())
+
+    def test_batch_quote_review_retains_all_outcomes_and_redacts_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            quote_path = root / "private-quote.json"
+            simulation_path = root / "private-simulation.json"
+            changed_path = root / "private-changed.json"
+            invalid_path = root / "private-invalid.json"
+            manifest = root / "private-manifest.json"
+            quote_path.write_bytes(encode(quoted()))
+            simulation_path.write_bytes(encode(simulated()))
+            changed = simulated()
+            changed["details"]["amount"] = 1
+            changed_path.write_bytes(encode(changed))
+            invalid_path.write_bytes(b"private-invalid-body")
+            entries = [
+                {"quote": quote_path.name, "simulation": simulation_path.name},
+                {"quote": quote_path.name, "simulation": None},
+                {"quote": quote_path.name, "simulation": changed_path.name},
+                {"quote": invalid_path.name, "simulation": None},
+                {"quote": quote_path.name, "simulation": invalid_path.name},
+                {"quote": "../private-outside.json", "simulation": None},
+                {"quote": quote_path.name, "simulation": simulation_path.name},
+            ]
+            for selection, expected_exit, expected_status in (
+                (entries, 1, "invalid"), (entries[:3], 2, "mismatched"),
+                (entries[:2], 3, "not_compared"), (entries[:1], 0, "matched"),
+            ):
+                with self.subTest(expected_status=expected_status):
+                    manifest.write_bytes(encode(selection))
+                    before = {p.name: p.read_bytes() for p in root.iterdir()}
+                    output, error = io.StringIO(), io.StringIO()
+                    with patch("solana_executor.httpx.AsyncClient", side_effect=AssertionError("network prohibited")), \
+                            redirect_stdout(output), redirect_stderr(error):
+                        self.assertEqual(main(["--manifest", str(manifest)]), expected_exit)
+                    report = json.loads(output.getvalue())
+                    self.assertEqual(report["status"], expected_status)
+                    self.assertEqual(sum(report["counts"].values()), len(selection))
+                    self.assertEqual([case["index"] for case in report["cases"]],
+                                     list(range(1, len(selection) + 1)))
+                    self.assertEqual(error.getvalue(), "")
+                    for secret in ("private", TOKEN, WSOL, str(2**64 - 1), "100000000"):
+                        self.assertNotIn(secret, output.getvalue())
+                    self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
+                    if len(selection) == 7:
+                        self.assertEqual(report["counts"], {
+                            "matched": 2, "mismatched": 1, "not_compared": 1, "invalid": 3,
+                        })
+                        self.assertEqual(report["cases"][2]["mismatched_fields"], ["amount"])
+                        self.assertEqual([case.get("invalid_side") for case in report["cases"][3:6]],
+                                         ["quote", "simulation", "quote"])
+                        self.assertEqual(report["cases"][-1]["status"], "matched")
+
+    def test_batch_rejects_invalid_manifest_and_conflicting_modes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "private-manifest.json"
+            for raw in (b"[]", b" " * (16 * 1024 + 1), b"[{}]",
+                        b'[{"quote":"a","quote":"b","simulation":null}]',
+                        encode([{"quote": "a", "simulation": None}] * 33),
+                        b"[" * 65 + b"]" * 65):
+                with self.subTest(raw=raw[:32]):
+                    manifest.write_bytes(raw)
+                    output, error = io.StringIO(), io.StringIO()
+                    with redirect_stdout(output), redirect_stderr(error):
+                        self.assertEqual(main(["--manifest", str(manifest)]), 1)
+                    self.assertEqual(output.getvalue(), "")
+                    self.assertNotIn("private", error.getvalue())
+            for args in (["--manifest", str(manifest), "--inspect-only"],
+                         ["--manifest", str(manifest), "quote.json"],
+                         ["--manifest", str(manifest), "quote.json", "simulation.json"]):
+                with self.subTest(args=args), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as exc:
+                        main(args)
+                    self.assertEqual(exc.exception.code, 2)
+
+    def test_shipped_quote_review_example_is_a_negative_control(self):
+        root = Path(__file__).resolve().parents[1] / "examples" / "archive"
+        before = {p.name: p.read_bytes() for p in root.iterdir()}
+        output, error = io.StringIO(), io.StringIO()
+        with patch("solana_executor.httpx.AsyncClient", side_effect=AssertionError("network prohibited")), \
+                redirect_stdout(output), redirect_stderr(error):
+            self.assertEqual(main(["--manifest", str(root / "quote-review.json")]), 3)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["counts"], {"matched": 1, "mismatched": 0, "not_compared": 1, "invalid": 0})
+        self.assertEqual([case["status"] for case in report["cases"]], ["matched", "not_compared"])
+        self.assertEqual(error.getvalue(), "")
+        self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
