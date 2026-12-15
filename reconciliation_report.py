@@ -4,6 +4,7 @@ import argparse
 import json
 import re
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from json_limits import decode_json_wire_text, exceeds_json_depth, exceeds_json_integer_digits
@@ -175,12 +176,45 @@ def report_from_manifest(manifest_file):
     }
 
 
+def _review_junit(report=None):
+    """Export redacted review requirements, never marking a case reconciled."""
+    name = "mt5-reconciliation-review"
+    if report is None:
+        root = ET.Element("testsuite", name=name, tests="1", failures="0", errors="1")
+        case = ET.SubElement(root, "testcase", classname=name, name="manifest-setup")
+        ET.SubElement(case, "error", type="invalid_manifest", message="Reconciliation manifest could not run.")
+    else:
+        counts = report["counts"]
+        root = ET.Element("testsuite", name=name, tests=str(len(report["cases"])),
+                          failures=str(len(report["cases"]) - counts["invalid"]),
+                          errors=str(counts["invalid"]))
+        for item in report["cases"]:
+            case = ET.SubElement(root, "testcase", classname=name, name=f"case-{item['index']:02d}")
+            status = item["status"]
+            if status == "invalid":
+                ET.SubElement(case, "error", type="invalid_evidence", message=f"side={item['invalid_side']}")
+                continue
+            acknowledgement = item["acknowledgement_status"]
+            if status == "mismatched":
+                fields = ",".join(field for field in _CONTEXT_FIELDS if field in item["mismatched_fields"])
+                reason, message = "intent_mismatch", f"acknowledgement={acknowledgement}; fields={fields}"
+            elif status == "not_compared":
+                reason, message = "missing_simulation", f"acknowledgement={acknowledgement}; independent simulation not recorded"
+            else:
+                reason, message = "reconciliation_required", f"acknowledgement={acknowledgement}; matching intent is not execution evidence"
+            ET.SubElement(case, "failure", type=reason, message=message)
+    return ET.tostring(root, encoding="unicode")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ack_file", nargs="?", help="Saved HTTP 200 acknowledgement JSON body.")
     parser.add_argument("--simulation-file", help="Saved MT5 simulated acknowledgement JSON body.")
     parser.add_argument("--manifest", help="Review saved MT5 reconciliation and optional simulation pairs as redacted JSON.")
+    parser.add_argument("--review-junit", action="store_true", help="Export manifest review outcomes as redacted JUnit XML.")
     args = parser.parse_args(argv)
+    if args.review_junit and args.manifest is None:
+        parser.error("--review-junit requires --manifest.")
     if args.manifest is not None:
         if args.ack_file is not None or args.simulation_file is not None:
             parser.error("--manifest cannot be combined with acknowledgement files.")
@@ -189,7 +223,7 @@ def main(argv=None):
     try:
         if args.manifest is not None:
             report = report_from_manifest(args.manifest)
-            print(json.dumps(report, indent=2, allow_nan=False))
+            print(_review_junit(report) if args.review_junit else json.dumps(report, indent=2, allow_nan=False))
             return {"invalid": 1, "mismatched": 2, "needs_review": 3}[report["status"]]
         raw = _read_file(args.ack_file)
         simulation_raw = _read_file(args.simulation_file) if args.simulation_file is not None else None
@@ -197,6 +231,8 @@ def main(argv=None):
     except (OSError, ValueError) as exc:
         message = str(exc) if isinstance(exc, ReportError) else "Cannot read acknowledgement file."
         print(f"Reconciliation report failed: {message}", file=sys.stderr)
+        if args.review_junit:
+            print(_review_junit())
         return 1
     print(json.dumps(report, indent=2, allow_nan=False))
     return 2 if report.get("context_comparison", {}).get("status") == "mismatched" else 0

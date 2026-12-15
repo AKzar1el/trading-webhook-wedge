@@ -2,6 +2,7 @@ import io
 import json
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -80,6 +81,31 @@ class ReconciliationReportTests(unittest.TestCase):
                     self.assertEqual(report["cases"][3]["invalid_side"], "simulation")
                     self.assertEqual(report["cases"][4]["invalid_side"], "ack")
                     self.assertTrue(all(case["reconciliation_required"] for case in report["cases"]))
+                junit, junit_error = io.StringIO(), io.StringIO()
+                with redirect_stdout(junit), redirect_stderr(junit_error):
+                    self.assertEqual(main(["--manifest", str(manifest), "--review-junit"]), exit_code)
+                self.assertEqual(junit_error.getvalue(), "")
+                xml = ET.fromstring(junit.getvalue())
+                errors = report["counts"]["invalid"]
+                self.assertEqual(xml.attrib, {"name": "mt5-reconciliation-review", "tests": str(size),
+                                             "failures": str(size - errors), "errors": str(errors)})
+                cases = xml.findall("testcase")
+                self.assertEqual([case.get("name") for case in cases],
+                                 [f"case-{index:02d}" for index in range(1, size + 1)])
+                self.assertEqual([list(case)[0].get("type") for case in cases],
+                                 ["reconciliation_required", "intent_mismatch", "missing_simulation",
+                                  "invalid_evidence", "invalid_evidence"][:size])
+                self.assertEqual(cases[0].find("failure").get("message"),
+                                 "acknowledgement=execution_unknown; matching intent is not execution evidence")
+                if size >= 2:
+                    self.assertEqual(cases[1].find("failure").get("message"),
+                                     "acknowledgement=partially_executed; fields=symbol")
+                if size == 5:
+                    self.assertEqual(cases[3].find("error").get("message"), "side=simulation")
+                    self.assertEqual(cases[4].find("error").get("message"), "side=ack")
+                for secret in ("EURUSD", "GBPUSD", "private-unknown", "9223372036854775807",
+                               "18446744073709551615", "private simulation comment", str(root)):
+                    self.assertNotIn(secret, junit.getvalue())
 
     def test_batch_manifest_rejects_bad_structure_and_combined_modes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -93,8 +119,19 @@ class ReconciliationReportTests(unittest.TestCase):
                     self.assertEqual(main(["--manifest", str(manifest)]), 1)
                 self.assertEqual(output.getvalue(), "")
                 self.assertNotIn(str(manifest), error.getvalue())
+                output, error = io.StringIO(), io.StringIO()
+                with redirect_stdout(output), redirect_stderr(error):
+                    self.assertEqual(main(["--manifest", str(manifest), "--review-junit"]), 1)
+                xml = ET.fromstring(output.getvalue())
+                self.assertEqual(xml.attrib, {"name": "mt5-reconciliation-review", "tests": "1",
+                                             "failures": "0", "errors": "1"})
+                self.assertEqual(xml.find("testcase/error").get("type"), "invalid_manifest")
+                self.assertNotIn(str(manifest), output.getvalue() + error.getvalue())
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
                 main(["--manifest", str(manifest), "ack.json"])
+            self.assertEqual(exc.exception.code, 2)
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                main(["ack.json", "--review-junit"])
             self.assertEqual(exc.exception.code, 2)
 
     def test_partial_report_preserves_identifiers(self):
