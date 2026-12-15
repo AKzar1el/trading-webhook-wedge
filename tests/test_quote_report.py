@@ -2,6 +2,7 @@ import io
 import json
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -198,6 +199,35 @@ class QuoteReportTests(unittest.TestCase):
                         self.assertEqual([case.get("invalid_side") for case in report["cases"][3:6]],
                                          ["quote", "simulation", "quote"])
                         self.assertEqual(report["cases"][-1]["status"], "matched")
+                    xml_output, xml_error = io.StringIO(), io.StringIO()
+                    with patch("solana_executor.httpx.AsyncClient", side_effect=AssertionError("network prohibited")), \
+                            redirect_stdout(xml_output), redirect_stderr(xml_error):
+                        self.assertEqual(main(["--manifest", str(manifest), "--review-junit"]), expected_exit)
+                    suite = ET.fromstring(xml_output.getvalue())
+                    self.assertEqual(suite.attrib, {
+                        "name": "quote-review", "tests": str(len(selection)),
+                        "failures": str(report["counts"]["mismatched"] + report["counts"]["not_compared"]),
+                        "errors": str(report["counts"]["invalid"]),
+                    })
+                    self.assertEqual([case.attrib["name"] for case in suite],
+                                     [f"case-{i:02d}" for i in range(1, len(selection) + 1)])
+                    expected_types = {"matched": None, "not_compared": "missing_simulation",
+                                      "mismatched": "intent_mismatch", "invalid": "invalid_evidence"}
+                    for case, item in zip(suite, report["cases"]):
+                        if item["status"] == "matched":
+                            self.assertEqual(len(case), 0)
+                        else:
+                            self.assertEqual(len(case), 1)
+                            self.assertEqual(case[0].attrib["type"], expected_types[item["status"]])
+                            self.assertEqual(case[0].tag, "error" if item["status"] == "invalid" else "failure")
+                            if item["status"] == "invalid":
+                                self.assertEqual(case[0].attrib["message"], f"side={item['invalid_side']}")
+                            elif item["status"] == "mismatched":
+                                self.assertEqual(case[0].attrib["message"], "fields=amount")
+                    self.assertEqual(xml_error.getvalue(), "")
+                    for secret in ("private", TOKEN, WSOL, str(2**64 - 1), "100000000"):
+                        self.assertNotIn(secret, xml_output.getvalue())
+                    self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
 
     def test_batch_rejects_invalid_manifest_and_conflicting_modes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -216,6 +246,25 @@ class QuoteReportTests(unittest.TestCase):
             for args in (["--manifest", str(manifest), "--inspect-only"],
                          ["--manifest", str(manifest), "quote.json"],
                          ["--manifest", str(manifest), "quote.json", "simulation.json"]):
+                with self.subTest(args=args), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as exc:
+                        main(args)
+                    self.assertEqual(exc.exception.code, 2)
+
+    def test_junit_invalid_manifest_and_invalid_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "private-manifest.json"
+            path.write_bytes(b"private-invalid-body")
+            output, error = io.StringIO(), io.StringIO()
+            with redirect_stdout(output), redirect_stderr(error):
+                self.assertEqual(main(["--manifest", str(path), "--review-junit"]), 1)
+            suite = ET.fromstring(output.getvalue())
+            self.assertEqual(suite.attrib, {"name": "quote-review", "tests": "1", "failures": "0", "errors": "1"})
+            self.assertEqual(suite[0].attrib["name"], "quote-setup")
+            self.assertEqual(suite[0][0].attrib["type"], "invalid_manifest")
+            self.assertNotIn("private", output.getvalue() + error.getvalue())
+            for args in ([str(path), "--inspect-only", "--review-junit"],
+                         [str(path), str(path), "--review-junit"]):
                 with self.subTest(args=args), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                     with self.assertRaises(SystemExit) as exc:
                         main(args)

@@ -900,6 +900,20 @@ files or `--inspect-only`. No files are modified, no quotes are requested, and
 no comparison establishes authenticity, liquidity, current pricing, execution,
 or permission to submit or retry a transaction.
 
+For a CI test-report collector, export the same batch review as redacted JUnit XML:
+
+```bash
+python quote_report.py --manifest examples/archive/quote-review.json --review-junit > quote-review.xml
+```
+
+Each numbered case is a test: matched intent passes, mismatched intent and missing
+independent simulation evidence are failures, and invalid evidence is an error.
+The report includes only stable reason codes, known changed field names, and the
+invalid evidence side. Invalid manifests produce a single setup error. The exit
+codes remain 0, 1, 2 and 3; the synthetic example intentionally exits 3 with one
+failure. Retain the report on nonzero exits. This is an offline evidence review,
+not an execution, quote authenticity, or retry authorization check.
+
 HTTP 422 validation responses use a `detail` array of issues, each with a `loc` path (field names or numeric positions), a `msg` message and a `type` error code. This contract covers malformed JSON, invalid payloads and duplicate JSON members. Validation errors identify known fields but do not echo submitted values or unknown field names. Multiple unknown fields produce one body-level `extra_forbidden` error.
 
 Webhook authentication is checked before reading the request body. Missing, invalid or repeated keys return HTTP 403 (HTTP 503 if authentication is not configured), even for malformed, oversized or stalled uploads. Authenticated webhook POST bodies are limited to 16 KiB (16,384 bytes). Larger requests return HTTP 413 before JSON parsing or adapter dispatch. The limit counts actual bytes received, including streamed requests without a Content-Length header. The entire body must arrive within ten seconds of the application starting to read it; slow or stalled uploads return HTTP 408 before dispatch. This deadline does not limit order execution or notification delivery. Configure equivalent request-size and timeout limits at the reverse proxy for defense in depth.
