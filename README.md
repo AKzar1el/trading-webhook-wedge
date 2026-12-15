@@ -548,6 +548,23 @@ report private. Saved bodies remain unverified historical evidence, not proof
 of execution, authenticity, or authorization to retry. No ordinary webhook,
 live adapter, quote provider or notification is used.
 
+For a single incident with only the original alert and saved acknowledgement,
+skip both the manifest and expectation draft:
+
+```bash
+python local_relay_smoke.py --archive-files examples/archive/mt5-alert.json examples/archive/mt5-simulated.json --diagnostics
+python relay_rehearsal.py --in-process --archive-files examples/archive/mt5-alert.json examples/archive/mt5-simulated.json --junit --diagnostics
+```
+
+This checks both validation and simulation against the saved expectation, using
+the same bounded evidence rules as archive manifest rehearsal. The disposable
+HTTP report is redacted; the in-process JSON report is private. Exit 0 means the
+single case matched, while exit 1 means drift or invalid/unsupported evidence.
+No draft or manifest is written, and neither input is modified. Explicit
+`--port` mode requires successful simulation preflight. A saved response body
+alone does not verify correlation headers, historical delivery or execution;
+use the archive manifest workflow when recorded correlation evidence matters.
+
 ### Capture a simulated acknowledgement from an archived alert
 
 If you kept the original raw alert but did not save its simulated response, create a standalone acknowledgement using the local ASGI app and no server or API key:

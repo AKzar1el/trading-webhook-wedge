@@ -20,6 +20,79 @@ EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 
 class ArchiveExpectationDraftTests(unittest.TestCase):
+    def test_direct_archive_pair_rehearses_saved_evidence_without_output_files(self):
+        archive = EXAMPLES / "archive"
+        relay = EXAMPLES / "relay"
+        solana = json.loads((relay / "solana-buy.expected.json").read_bytes())
+        solana["status"] = "simulated"
+        solana["details"]["comment"] = "private comment"
+        cases = (
+            ((archive / "mt5-alert.json").read_bytes(), (archive / "mt5-simulated.json").read_bytes(), 0),
+            ((relay / "solana-buy.json").read_bytes(), json.dumps(solana).encode(), 0),
+            ((archive / "mt5-rejected-alert.json").read_bytes(), (archive / "mt5-rejected-ack.json").read_bytes(), 0),
+            (b"\xff", b'{"detail":"Webhook body must be UTF-8 JSON without a BOM."}', 0),
+            ((archive / "mt5-changed-alert.json").read_bytes(), (archive / "mt5-simulated.json").read_bytes(), 1),
+        )
+        for payload, saved, expected in cases:
+            with self.subTest(expected=expected, payload=payload[:30]), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                alert, ack = root / "private-alert.json", root / "private-ack.json"
+                alert.write_bytes(payload)
+                ack.write_bytes(saved)
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    code = rehearsal_main(["--in-process", "--archive-files", str(alert), str(ack), "--diagnostics"])
+                self.assertEqual((code, stderr.getvalue()), (expected, ""))
+                report = json.loads(stdout.getvalue())
+                self.assertEqual((report["passed"], report["failed"]), (1 - expected, expected))
+                self.assertEqual(report["alerts"][0]["case"], "case-01")
+                self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()},
+                                 {alert.name: payload, ack.name: saved})
+
+    def test_direct_archive_pair_rejects_unsupported_evidence_before_requests(self):
+        archive = EXAMPLES / "archive"
+        for name in ("mt5-unknown.json", "solana-quote.json", "invalid-ack.json", "missing-file.json"):
+            with self.subTest(name=name), patch("relay_rehearsal._in_process_client") as client:
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    code = rehearsal_main(["--in-process", "--archive-files",
+                                           str(archive / "mt5-alert.json"), str(archive / name)])
+                self.assertEqual((code, stdout.getvalue()), (1, ""))
+                self.assertNotIn(name, stderr.getvalue())
+                client.assert_not_called()
+
+    def test_direct_archive_pair_requires_explicit_mode_and_excludes_other_operations(self):
+        for options in ([], ["--in-process", "--archive-manifest", "manifest.json"],
+                        ["--in-process", "--preflight"], ["--in-process", "--output-file", "out.json"],
+                        ["--in-process", "--case-files", "alert.json", "expected.json"]):
+            with self.subTest(options=options), patch("relay_rehearsal.load_archive_case") as loader, \
+                    redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                rehearsal_main(["--archive-files", "alert.json", "ack.json", *options])
+            self.assertEqual(exc.exception.code, 2)
+            loader.assert_not_called()
+
+    def test_direct_archive_pair_over_disposable_loopback_pass_and_drift(self):
+        archive = EXAMPLES / "archive"
+        env = {**os.environ, "WEDGE_API_KEY": "synthetic-test-key",
+               "WEDGE_ENABLE_LIVE_MT5": "0", "WEDGE_ENABLE_SOLANA_QUOTES": "0",
+               "DISCORD_WEBHOOK_URL": "", "TELEGRAM_BOT_TOKEN": "", "TELEGRAM_CHAT_ID": ""}
+        for name, expected in (("mt5-alert.json", 0), ("mt5-changed-alert.json", 1)):
+            with self.subTest(name=name):
+                result = subprocess.run(
+                    [sys.executable, "-B", str(EXAMPLES.parent / "local_relay_smoke.py"),
+                     "--archive-files", str(archive / name), str(archive / "mt5-simulated.json"), "--diagnostics"],
+                    cwd=EXAMPLES.parent, env=env, capture_output=True, text=True, timeout=60, check=False,
+                )
+                self.assertEqual((result.returncode, result.stderr), (expected, ""))
+                report = json.loads(result.stdout)
+                self.assertEqual((report["transport"], report["preflight"]), ("local_http", "passed"))
+                self.assertEqual((report["suite_passed"], report["suite_failed"]), (1 - expected, expected))
+                self.assertEqual(report["failed_cases"], [1] if expected else [])
+                if expected:
+                    self.assertEqual(report["failure_details"][0]["fields"], ["volume"])
+                for private in (name, "EURUSD", "synthetic-test-key", "request_id"):
+                    self.assertNotIn(private, result.stdout + result.stderr)
+
     def test_archive_manifest_rehearses_saved_evidence_without_drafting_files(self):
         source = EXAMPLES / "archive" / "rejections.json"
         before = {path.name: path.read_bytes() for path in source.parent.glob("*.json")}
