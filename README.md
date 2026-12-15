@@ -525,6 +525,29 @@ second command exits 1 with case 2 failing. Review the draft, keep its private
 alert bytes and intent values out of shared logs, and use only independently
 approved expectations. Drafting itself uses no app, webhook, or network.
 
+For a one-command check of saved evidence without creating a regression-draft
+directory, use the same archive manifest directly:
+
+```bash
+python local_relay_smoke.py --archive-manifest examples/archive/rejections.json --diagnostics
+python relay_rehearsal.py --in-process --archive-manifest examples/archive/rejections.json --junit --diagnostics
+```
+
+The original alert bytes and expectations derived from saved simulation or
+recognized rejection bodies are loaded in memory, using the same validation
+as archive suite drafting. No fixture files are created or changed. Missing,
+unsupported or invalid acknowledgements and mismatched or reused recorded
+correlation IDs reject the entire suite before alert rehearsal. Cases use
+numbered positions in manifest order. The mixed example intentionally exits 1
+with case 2 failing and cases 1 and 3 passing; exit 0 means every expectation
+matched. The disposable HTTP runner checks simulation readiness, authentication
+and framing and emits redacted JSON (or JUnit with `--junit`). For a trusted
+running loopback server, `relay_rehearsal.py --port 8000 --archive-manifest`
+with a manifest path requires simulation preflight; keep its default JSON
+report private. Saved bodies remain unverified historical evidence, not proof
+of execution, authenticity, or authorization to retry. No ordinary webhook,
+live adapter, quote provider or notification is used.
+
 ### Capture a simulated acknowledgement from an archived alert
 
 If you kept the original raw alert but did not save its simulated response, create a standalone acknowledgement using the local ASGI app and no server or API key:

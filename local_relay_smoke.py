@@ -97,7 +97,7 @@ def smoke_junit(summary, *, diagnostics=False):
 
 
 def smoke(suite_file=None, *, comparison_file=None, comparison_paths=None, inspection_files=None,
-          case_files=None, diagnostics=False, preflight_only=False):
+          case_files=None, archive_manifest=None, diagnostics=False, preflight_only=False):
     # A standalone process: never inherit the operator's key or execution settings.
     with patch.dict(os.environ, {
         "WEDGE_API_KEY": token_urlsafe(32),
@@ -171,20 +171,26 @@ def smoke(suite_file=None, *, comparison_file=None, comparison_paths=None, inspe
                     )
                     summary["preflight"] = "passed"
                 else:
-                    suite_args = (["--case-files", *(str(Path(path).absolute()) for path in case_files)]
+                    suite_args = (["--archive-manifest", str(Path(archive_manifest).absolute())]
+                                  if archive_manifest is not None else
+                                  ["--case-files", *(str(Path(path).absolute()) for path in case_files)]
                                   if case_files is not None else
                                   ["--suite-file", str(Path(suite_file).absolute() if suite_file is not None
                                                        else ROOT / "examples/relay/suite.json")])
                     if diagnostics:
                         suite_args.append("--diagnostics")
                     suite = run_rehearsal(
-                        port, *suite_args, allow_suite_failure=suite_file is not None or case_files is not None,
+                        port, *suite_args, allow_suite_failure=any(value is not None for value in
+                            (suite_file, case_files, archive_manifest)),
                     )
                     summary = summarize_suite(suite, diagnostics=diagnostics)
                     if case_files is not None:
                         if (suite.get("transport") != "local_http" or
                                 summary["suite_passed"] + summary["suite_failed"] != 1):
                             raise RuntimeError("Unexpected single-case relay result.")
+                    elif archive_manifest is not None:
+                        if suite.get("transport") != "local_http":
+                            raise RuntimeError("Unexpected archive rehearsal transport.")
                     elif suite_file is None:
                         if (summary["suite_passed"], summary["suite_failed"]) != (6, 0):
                             raise RuntimeError("Local example suite did not pass all six cases.")
@@ -212,6 +218,7 @@ def main(argv=None):
     mode.add_argument("--preflight-only", action="store_true",
                       help="Check disposable HTTP readiness, authentication and framing without alert fixtures.")
     mode.add_argument("--suite-file", help="Custom relay suite manifest (default: built-in examples).")
+    mode.add_argument("--archive-manifest", help="Rehearse saved alert/acknowledgement pairs without creating draft files.")
     mode.add_argument("--case-files", nargs=2, metavar=("ALERT", "EXPECT"),
                       help="Rehearse one alert/expectation pair over disposable HTTP without a manifest.")
     mode.add_argument("--compare-manifest", help="Compare before/after alerts over disposable HTTP.")
@@ -243,6 +250,7 @@ def main(argv=None):
         report = smoke(args.suite_file, comparison_file=args.compare_manifest,
                        comparison_paths=args.compare_alert_files,
                        inspection_files=args.inspect_alert_file, case_files=args.case_files,
+                       archive_manifest=args.archive_manifest,
                        diagnostics=args.diagnostics, preflight_only=args.preflight_only)
         if args.inspect_alert_file is not None:
             print(json.dumps(report, indent=2))

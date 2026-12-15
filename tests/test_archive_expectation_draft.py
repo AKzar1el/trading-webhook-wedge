@@ -20,6 +20,52 @@ EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 
 class ArchiveExpectationDraftTests(unittest.TestCase):
+    def test_archive_manifest_rehearses_saved_evidence_without_drafting_files(self):
+        source = EXAMPLES / "archive" / "rejections.json"
+        before = {path.name: path.read_bytes() for path in source.parent.glob("*.json")}
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = rehearsal_main(["--in-process", "--archive-manifest", str(source), "--diagnostics"])
+        self.assertEqual(code, 1)
+        self.assertEqual(stderr.getvalue(), "")
+        report = json.loads(stdout.getvalue())
+        self.assertEqual((report["passed"], report["failed"]), (2, 1))
+        self.assertEqual([case["case"] for case in report["alerts"]],
+                         ["case-01", "case-02", "case-03"])
+        self.assertEqual(report["alerts"][1]["status"], "failed")
+        self.assertEqual(before, {path.name: path.read_bytes() for path in source.parent.glob("*.json")})
+
+    def test_archive_manifest_rejects_missing_ambiguous_or_quote_evidence_before_requests(self):
+        for filename in ("missing.json", "correlation-reuse.json", "clean.json"):
+            with self.subTest(filename=filename), patch("relay_rehearsal._in_process_client") as client:
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    code = rehearsal_main(["--in-process", "--archive-manifest",
+                                           str(EXAMPLES / "archive" / filename)])
+                self.assertEqual(code, 1)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertIn("Manifest case", stderr.getvalue())
+                client.assert_not_called()
+
+    def test_archive_manifest_rehearses_over_disposable_loopback(self):
+        root = EXAMPLES.parent
+        env = {**os.environ, "WEDGE_API_KEY": "synthetic-test-key",
+               "WEDGE_ENABLE_LIVE_MT5": "0", "WEDGE_ENABLE_SOLANA_QUOTES": "0",
+               "DISCORD_WEBHOOK_URL": "", "TELEGRAM_BOT_TOKEN": "", "TELEGRAM_CHAT_ID": ""}
+        result = subprocess.run(
+            [sys.executable, "-B", str(root / "local_relay_smoke.py"), "--archive-manifest",
+             str(EXAMPLES / "archive" / "rejections.json"), "--diagnostics"],
+            cwd=root, env=env, capture_output=True, text=True, timeout=60, check=False,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stderr, "")
+        report = json.loads(result.stdout)
+        self.assertEqual((report["transport"], report["preflight"]), ("local_http", "passed"))
+        self.assertEqual((report["suite_passed"], report["suite_failed"], report["failed_cases"]), (2, 1, [2]))
+        self.assertEqual(report["failure_details"][0]["index"], 2)
+        for private in ("changed-validation", "EURUSD", "synthetic-test-key", "request_id"):
+            self.assertNotIn(private, result.stdout + result.stderr)
+
     def run_draft(self, source, output, *options):
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch("archive_report._in_process_client") as client, \
