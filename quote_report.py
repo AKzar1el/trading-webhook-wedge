@@ -93,11 +93,9 @@ def _simulation_context(raw):
     return _context(*(details[field] for field in _FIELDS))
 
 
-def report_from_bytes(quote_raw, simulation_raw):
-    """Validate both saved shapes, then compare their reported intent only."""
+def inspect_quote_from_bytes(quote_raw):
+    """Validate a saved quote without claiming independent intent comparison."""
     quote, context = _quote_context(quote_raw)
-    simulation = _simulation_context(simulation_raw)
-    mismatches = [field for field in _FIELDS if context[field] != simulation[field]]
     return {
         "source": "saved_acknowledgement_unverified",
         "status": "quote_only",
@@ -106,12 +104,27 @@ def report_from_bytes(quote_raw, simulation_raw):
         "quoted_out_amount": quote["outAmount"],
         "minimum_out_amount": quote["otherAmountThreshold"],
         "context_comparison": {
-            "status": "mismatched" if mismatches else "matched",
-            "mismatched_fields": mismatches,
+            "status": "not_compared",
+            "mismatched_fields": None,
         },
-        "note": "Compares saved fields only; does not establish quote authenticity, price accuracy, "
-                "liquidity, execution, or permission to submit a transaction.",
+        "note": "Inspects saved quote consistency only; independent intent was not compared. "
+                "Does not establish quote authenticity, price accuracy, liquidity, execution, "
+                "or permission to submit a transaction.",
     }
+
+
+def report_from_bytes(quote_raw, simulation_raw):
+    """Validate both saved shapes, then compare their reported intent only."""
+    report = inspect_quote_from_bytes(quote_raw)
+    simulation = _simulation_context(simulation_raw)
+    mismatches = [field for field in _FIELDS if report["quote_intent"][field] != simulation[field]]
+    report["context_comparison"] = {
+        "status": "mismatched" if mismatches else "matched",
+        "mismatched_fields": mismatches,
+    }
+    report["note"] = ("Compares saved fields only; does not establish quote authenticity, price accuracy, "
+                      "liquidity, execution, or permission to submit a transaction.")
+    return report
 
 
 def _read_file(path, maximum):
@@ -122,11 +135,18 @@ def _read_file(path, maximum):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("quote_file", help="Saved Solana quote-only acknowledgement JSON body.")
-    parser.add_argument("simulation_file", help="Saved Solana simulated acknowledgement JSON body.")
+    parser.add_argument("simulation_file", nargs="?", help="Saved Solana simulated acknowledgement JSON body.")
+    parser.add_argument("--inspect-only", action="store_true",
+                        help="Inspect a saved quote without comparing simulated intent.")
     args = parser.parse_args(argv)
+    if args.inspect_only == (args.simulation_file is not None):
+        parser.error("Provide either a simulation file or --inspect-only, not both.")
     try:
-        report = report_from_bytes(_read_file(args.quote_file, MAX_QUOTE_ACK_BYTES),
-                                   _read_file(args.simulation_file, MAX_SIMULATION_ACK_BYTES))
+        quote_raw = _read_file(args.quote_file, MAX_QUOTE_ACK_BYTES)
+        if args.inspect_only:
+            report = inspect_quote_from_bytes(quote_raw)
+        else:
+            report = report_from_bytes(quote_raw, _read_file(args.simulation_file, MAX_SIMULATION_ACK_BYTES))
     except (OSError, ValueError) as exc:
         message = str(exc) if isinstance(exc, QuoteReportError) else "Cannot read acknowledgement file."
         print(f"Quote report failed: {message}", file=sys.stderr)
