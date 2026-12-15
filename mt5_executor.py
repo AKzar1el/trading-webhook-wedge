@@ -3,16 +3,16 @@ import os
 import math
 import logging
 import json
-import unicodedata
 from threading import Lock
 from typing import Literal
+
+from mt5_symbol import BIDI_FORMAT_CONTROLS, has_invalid_symbol_characters, is_valid_mt5_symbol
 
 # Safe import of MetaTrader5 since it is Windows-only
 MT5_AVAILABLE = False
 MT5_LOCK = Lock()
 MAX_MT5_MAGIC_NUMBER = 2**63 - 1
 MAX_MT5_ORDER_TICKET = 2**64 - 1
-BIDI_FORMAT_CONTROLS = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 logger = logging.getLogger(__name__)
 
 # Only documented rejection codes qualify as confirmed failures after submission.
@@ -57,25 +57,6 @@ def _positive_finite_number(value):
         return math.isfinite(value) and value > 0
     except OverflowError:
         return False
-
-
-def has_invalid_symbol_characters(symbol: str) -> bool:
-    # Keep symbols on one line and prevent explicit direction changes in alerts.
-    return any(
-        unicodedata.category(char) in ("Cc", "Cs", "Zl", "Zp")
-        or char in BIDI_FORMAT_CONTROLS
-        for char in symbol
-    )
-
-
-def is_valid_mt5_symbol(symbol: object) -> bool:
-    """Reject malformed identifiers before passing them to the native terminal API."""
-    return (
-        isinstance(symbol, str)
-        and 1 <= len(symbol) <= 128
-        and bool(symbol.strip())
-        and not has_invalid_symbol_characters(symbol)
-    )
 
 
 def mt5_execution_mode() -> Literal["simulated", "live_enabled", "live_unavailable"]:
