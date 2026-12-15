@@ -5,6 +5,7 @@ import json
 import math
 import re
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from json_limits import decode_json_wire_text, exceeds_json_depth, exceeds_json_integer_digits
@@ -182,6 +183,32 @@ def report_from_manifest(manifest_file):
     }
 
 
+def _review_junit(report=None):
+    """Export only numbered review outcomes and known diagnostic fields."""
+    name = "quote-review"
+    if report is None:
+        root = ET.Element("testsuite", name=name, tests="1", failures="0", errors="1")
+        case = ET.SubElement(root, "testcase", classname=name, name="quote-setup")
+        ET.SubElement(case, "error", type="invalid_manifest", message="Quote manifest could not run.")
+    else:
+        counts = report["counts"]
+        root = ET.Element("testsuite", name=name, tests=str(len(report["cases"])),
+                          failures=str(counts["mismatched"] + counts["not_compared"]),
+                          errors=str(counts["invalid"]))
+        for item in report["cases"]:
+            case = ET.SubElement(root, "testcase", classname=name, name=f"case-{item['index']:02d}")
+            status = item["status"]
+            if status == "mismatched":
+                fields = ",".join(field for field in _FIELDS if field in item["mismatched_fields"])
+                ET.SubElement(case, "failure", type="intent_mismatch", message=f"fields={fields}")
+            elif status == "not_compared":
+                ET.SubElement(case, "failure", type="missing_simulation", message="Independent simulation not recorded.")
+            elif status == "invalid":
+                side = item["invalid_side"]
+                ET.SubElement(case, "error", type="invalid_evidence", message=f"side={side}")
+    return ET.tostring(root, encoding="unicode")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("quote_file", nargs="?", help="Saved Solana quote-only acknowledgement JSON body.")
@@ -189,7 +216,11 @@ def main(argv=None):
     parser.add_argument("--inspect-only", action="store_true",
                         help="Inspect a saved quote without comparing simulated intent.")
     parser.add_argument("--manifest", help="Review saved quote and optional simulation pairs as redacted JSON.")
+    parser.add_argument("--review-junit", action="store_true",
+                        help="Export manifest review outcomes as redacted JUnit XML.")
     args = parser.parse_args(argv)
+    if args.review_junit and args.manifest is None:
+        parser.error("--review-junit requires --manifest.")
     if args.manifest is not None:
         if args.quote_file is not None or args.simulation_file is not None or args.inspect_only:
             parser.error("--manifest cannot be combined with acknowledgement files or --inspect-only.")
@@ -198,7 +229,7 @@ def main(argv=None):
     try:
         if args.manifest is not None:
             report = report_from_manifest(args.manifest)
-            print(json.dumps(report, indent=2, allow_nan=False))
+            print(_review_junit(report) if args.review_junit else json.dumps(report, indent=2, allow_nan=False))
             return {"matched": 0, "invalid": 1, "mismatched": 2, "not_compared": 3}[report["status"]]
         quote_raw = _read_file(args.quote_file, MAX_QUOTE_ACK_BYTES)
         if args.inspect_only:
@@ -208,6 +239,8 @@ def main(argv=None):
     except (OSError, ValueError) as exc:
         message = str(exc) if isinstance(exc, QuoteReportError) else "Cannot read acknowledgement file."
         print(f"Quote report failed: {message}", file=sys.stderr)
+        if args.review_junit:
+            print(_review_junit())
         return 1
     print(json.dumps(report, indent=2, allow_nan=False))
     return 2 if report["context_comparison"]["status"] == "mismatched" else 0
