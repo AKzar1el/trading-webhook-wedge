@@ -862,6 +862,21 @@ every comparison matches). No batch result establishes execution or authorizes
 retry. Review the original private records; no network or adapter calls occur.
 The existing single-pair command and exit codes are unchanged.
 
+For a CI test-report collector, export the same batch review as redacted JUnit XML:
+
+```bash
+python reconciliation_report.py --manifest examples/archive/mt5-reconciliation-review.json --review-junit > mt5-review.xml
+```
+
+Every valid case is a JUnit failure requiring manual reconciliation, even when
+its independent simulation matches. Failures distinguish matched intent, mismatched
+fields and missing simulation; invalid evidence is an error with the affected
+side, and an invalid manifest is a setup error. Only numbered case positions,
+known acknowledgement statuses, reason codes and known field names are included.
+Exit codes remain 1, 2 and 3; the synthetic example intentionally exits 3 with
+two failures. Retain the report on nonzero exits. This offline review neither
+verifies a fill nor authorizes retry.
+
 The generated OpenAPI contract at `/openapi.json` (interactive documentation at `/docs`) describes webhook authentication, ingress errors and adapter failures. The request schema includes example payloads for both engines. Use examples only in a simulation-only environment; the examples do not override the server's execution settings. Its HTTP 200 acknowledgement schema describes six typed variants, identified by `status` and `platform`: two simulated variants, Solana quote-only, and MT5 full, partial and unknown outcomes. HTTP 200 is an acknowledgement, not necessarily a confirmed execution: inspect the response `status`, especially `partially_executed` and `execution_unknown`, before deciding whether to submit another order.
 
 The quote-only schema describes the validated input and output mints, decimal-string raw amounts, exact-input swap mode and slippage while retaining additional provider metadata. MT5 partial and unknown variants expose the original request context for reconciliation; an unknown outcome has no confirmed fill or ticket. Existing JSON responses are unchanged. The MT5 ticket remains an unsigned 64-bit JSON integer, so clients that use JavaScript numbers should use a lossless parser for large tickets. The typed schemas document existing responses without introducing response validation after an order might have been submitted.
